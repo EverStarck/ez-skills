@@ -4,7 +4,11 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  FilePlus2,
+  Folder,
   FolderOpen,
+  Github,
+  Link,
   RefreshCw,
   XCircle,
 } from "lucide-react";
@@ -203,12 +207,12 @@ export const InstallSheet: React.FC<InstallSheetProps> = ({
           <div className="segmented full" role="tablist">
             {(
               [
-                ["github", "GitHub / Git"],
-                ["url", "Direct URL"],
-                ["local", "Local Folder"],
-                ["custom", "New Custom"],
+                ["github", "GitHub / Git", Github],
+                ["url", "Direct URL", Link],
+                ["local", "Local Folder", Folder],
+                ["custom", "New Custom", FilePlus2],
               ] as const
-            ).map(([id, label]) => (
+            ).map(([id, label, Icon]) => (
               <button
                 key={id}
                 type="button"
@@ -220,7 +224,8 @@ export const InstallSheet: React.FC<InstallSheetProps> = ({
                   setError(null);
                 }}
               >
-                {label}
+                <Icon size={13} strokeWidth={1.75} aria-hidden="true" />
+                <span>{label}</span>
               </button>
             ))}
           </div>

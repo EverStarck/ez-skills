@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import { AppModals, type ActiveModal } from "./components/AppModals";
+import { WelcomeGuide } from "./components/onboarding/WelcomeGuide";
+import { WELCOME_STORAGE_KEY } from "./components/onboarding/steps";
 import { Inspector, type InspectorTab } from "./components/Inspector";
 import { Sidebar, type ActiveView } from "./components/Sidebar";
 import { SkillList } from "./components/SkillList";
@@ -51,6 +53,9 @@ export const App: React.FC = () => {
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
+  const [welcomeOpen, setWelcomeOpen] = useState(false);
+  const [welcomeQueued, setWelcomeQueued] = useState(false);
+  const welcomeCheckedRef = useRef(false);
 
   const [checkingIds, setCheckingIds] = useState<Set<string>>(new Set());
   const [checkingAll, setCheckingAll] = useState(false);
@@ -126,12 +131,52 @@ export const App: React.FC = () => {
     refreshState()
       .then((s) => {
         setActiveView({ type: "profile", profileId: s.activeGlobalProfileId });
+        if (!welcomeCheckedRef.current) {
+          welcomeCheckedRef.current = true;
+          try {
+            if (localStorage.getItem(WELCOME_STORAGE_KEY) !== "done") {
+              setWelcomeQueued(true);
+            }
+          } catch {
+            // storage unavailable
+          }
+        }
       })
       .catch((err) =>
         showToast(`Failed to load state: ${err}`, { kind: "error" })
       );
     refreshDiscovered();
   }, [refreshState, refreshDiscovered, showToast]);
+
+  // Auto-open Welcome Guide once on first launch after the window paints,
+  // deferring if another modal or update install is active.
+  useEffect(() => {
+    if (!welcomeQueued || activeModal !== null) return;
+    const timer = window.setTimeout(() => {
+      setWelcomeQueued(false);
+      setWelcomeOpen(true);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [welcomeQueued, activeModal]);
+
+  const handleOpenMcpSettings = useCallback(() => {
+    setActiveView({ type: "settings" });
+    window.requestAnimationFrame(() => {
+      window.setTimeout(() => {
+        const el = document.getElementById("settings-mcp");
+        if (!el) return;
+        const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+        el.scrollIntoView({
+          block: "center",
+          behavior: reduce ? "auto" : "smooth",
+        });
+        el.classList.remove("mcp-flash");
+        void el.offsetWidth;
+        el.classList.add("mcp-flash");
+        window.setTimeout(() => el.classList.remove("mcp-flash"), 1250);
+      }, 60);
+    });
+  }, []);
 
   useEffect(() => {
     localStorage.setItem("ez-skills-theme", theme);
@@ -352,6 +397,7 @@ export const App: React.FC = () => {
   // Global keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (welcomeOpen) return;
       const mod = platform === "macos" ? e.metaKey : e.ctrlKey;
       const tag = (e.target as HTMLElement | null)?.tagName;
       const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
@@ -421,6 +467,7 @@ export const App: React.FC = () => {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    welcomeOpen,
     platform,
     state,
     selectedSkillId,
@@ -757,6 +804,7 @@ export const App: React.FC = () => {
                 onRequestRestoreInitial={() =>
                   setActiveModal({ type: "confirmRestoreInitial" })
                 }
+                onShowWelcome={() => setWelcomeOpen(true)}
               />
             )}
           </main>
@@ -827,6 +875,20 @@ export const App: React.FC = () => {
         refreshState={refreshState}
         refreshDiscovered={refreshDiscovered}
         showToast={showToast}
+      />
+
+      <WelcomeGuide
+        open={welcomeOpen}
+        onOpenChange={setWelcomeOpen}
+        state={state}
+        vaultDir={vaultDir}
+        initialBackup={initialBackup}
+        savedSnapshots={savedSnapshots}
+        discoveredCount={discovered.length}
+        platform={platform}
+        onInstallSkill={() => setActiveModal({ type: "install" })}
+        onViewDiscovered={() => setActiveView({ type: "discovered" })}
+        onOpenMcpSettings={handleOpenMcpSettings}
       />
     </div>
   );

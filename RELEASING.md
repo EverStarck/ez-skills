@@ -17,8 +17,8 @@ Update the `plugins.updater` section in `src-tauri/tauri.conf.json`:
 
 ### 3. Add GitHub Actions Secrets
 In your GitHub repository → **Settings → Secrets and variables → Actions**, add:
-- `TAURI_SIGNING_PRIVATE_KEY` — contents of `~/.tauri/ez-skills.key`
-- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` — the password you chose (if any)
+- `TAURI_SIGNING_PRIVATE_KEY`: contents of `~/.tauri/ez-skills.key`
+- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: the password you chose (if any)
 
 *(Optional, for Gatekeeper-free macOS installs with an Apple Developer ID)*:
 - `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`
@@ -38,4 +38,4 @@ In your GitHub repository → **Settings → Secrets and variables → Actions**
    - Builds `ez-skills-mcp` sidecars for macOS (`aarch64` + `x86_64`) and Linux (`x86_64`).
    - Builds `.dmg`, `.app`, `.AppImage`, `.deb`, and `.rpm` bundles.
    - Signs the updater archives and publishes `latest.json` + all installers to the GitHub Release.
-4. Existing users get notified inside **ez skills** (on launch or via **Settings → App Updates → Check for Updates**), click **Install**, and the app updates and relaunches—automatically syncing the updated `ez-skills-mcp` binary into `~/.ez-skills/bin/ez-skills-mcp` on first start.
+4. Existing users get notified inside **ez skills** (on launch or via **Settings → App Updates → Check for Updates**), click **Install**, and the app updates and relaunches, automatically syncing the updated `ez-skills-mcp` binary into `~/.ez-skills/bin/ez-skills-mcp` on first start.

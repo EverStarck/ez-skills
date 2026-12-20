@@ -74,7 +74,7 @@ export const HarnessIcon: React.FC<HarnessIconProps> = ({
     );
   }
 
-  // Custom harnesses — 16px rounded-square monogram
+  // Custom harnesses: 16px rounded-square monogram
   const initial = (name?.trim()[0] || id[0] || "H").toUpperCase();
   return (
     <span

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, Copy, Download, RefreshCw, Trash2 } from "lucide-react";
+import { Check, Copy, Download, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import type { AppUpdater } from "../hooks/useAppUpdater";
 import type {
   AppState,
@@ -29,6 +29,7 @@ export const SettingsView: React.FC<{
   onDeleteSnapshot: (snap: SetupSnapshotInfo) => Promise<void>;
   onRequestStartFromScratch: () => void;
   onRequestRestoreInitial: () => void;
+  onShowWelcome: () => void;
 }> = ({
   state,
   vaultDir,
@@ -49,6 +50,7 @@ export const SettingsView: React.FC<{
   onDeleteSnapshot,
   onRequestStartFromScratch,
   onRequestRestoreInitial,
+  onShowWelcome,
 }) => {
   const [snapshotName, setSnapshotName] = useState("");
   const [savingSnap, setSavingSnap] = useState(false);
@@ -146,6 +148,24 @@ export const SettingsView: React.FC<{
             checked={singleClickActivate}
             onChange={(e) => onChangeSingleClick(e.target.checked)}
           />
+        </div>
+
+        <div className="settings-row">
+          <div className="settings-row-info">
+            <span className="settings-row-title">Welcome Guide</span>
+            <span className="settings-row-desc">
+              Replay the quick tour of vaults, profiles, installing, saved
+              setups, and the MCP server
+            </span>
+          </div>
+          <button
+            type="button"
+            className="btn btn-bordered btn-sm"
+            onClick={onShowWelcome}
+          >
+            <Sparkles size={12} strokeWidth={1.75} />
+            Show Welcome Guide
+          </button>
         </div>
       </div>
 
@@ -321,7 +341,7 @@ export const SettingsView: React.FC<{
         <div className="meta-group-title" style={{ marginBottom: 8 }}>
           App Updates & MCP Server
         </div>
-        <div className="settings-card">
+        <div id="settings-mcp" className="settings-card">
           <div className="settings-row">
             <div className="settings-row-info">
               <span className="settings-row-title">

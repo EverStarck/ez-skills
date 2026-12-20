@@ -1,4 +1,4 @@
-# ez skills — Design Specification
+# ez skills: Design Specification
 
 > A fast, native-feeling desktop manager for AI agent skills.
 > Tauri v2 · Rust backend · React + TypeScript + plain CSS (custom properties) · macOS first, Linux supported.
@@ -66,7 +66,7 @@ Theme resolution:
 
 ```css
 /* ==========================================================================
-   ez skills — design tokens
+   ez skills: design tokens
    ========================================================================== */
 
 :root {
@@ -480,7 +480,7 @@ The top `52px` of the sidebar is also a `data-tauri-drag-region` (empty, holds t
 
 **Left → right:**
 
-1. **Sidebar toggle** (macOS: only when sidebar collapsed or window narrow) — 28×28 icon button `sidebar-left`.
+1. **Sidebar toggle** (macOS: only when sidebar collapsed or window narrow): 28×28 icon button `sidebar-left`.
 2. **Scope pill** (quick switcher). Shows what is being viewed and what is live:
    - Viewing a profile: `[● Emil Design ▾]`, dot reflects that profile's active state.
    - Viewing a harness: `[▣ Codex · ● Emil Design ▾]`.
@@ -488,10 +488,10 @@ The top `52px` of the sidebar is also a `data-tauri-drag-region` (empty, holds t
    - Click or `⌘K` opens the **Quick Switcher popover** (§4.1).
 3. **Title area**: none beyond the pill. Do not duplicate the profile name as a big title in the toolbar.
 4. **Flexible spacer** (drag region).
-5. **Search field** — width `220px` (expands to `280px` on focus, `--dur-base`), height `28px`, `--bg-control-sunken`, radius `--radius-sm`, leading `search` 14px glyph, placeholder "Search skills", trailing `⌘F` hint in `--label-quaternary` that hides when focused or non-empty; trailing clear `x-circle` when non-empty. Filters the current list live (name, description, origin). `Esc` clears, second `Esc` blurs.
-6. **Check for Updates** — 28×28 bordered-less icon button `refresh-cw`, tooltip "Check for Updates (⌘R)". Scope-aware: checks the skills in the current view.
-7. **Inspector toggle** — 28×28 icon button `panel-right`, pressed state when inspector is shown.
-8. **Primary button** `+ Install Skill` — height `28px`, padding `0 12px`, `--accent` fill, `--accent-contrast` text, `--text-headline` weight 500, radius `--radius-sm`, leading `plus` 14px glyph. The only filled button in the main window.
+5. **Search field**: width `220px` (expands to `280px` on focus, `--dur-base`), height `28px`, `--bg-control-sunken`, radius `--radius-sm`, leading `search` 14px glyph, placeholder "Search skills", trailing `⌘F` hint in `--label-quaternary` that hides when focused or non-empty; trailing clear `x-circle` when non-empty. Filters the current list live (name, description, origin). `Esc` clears, second `Esc` blurs.
+6. **Check for Updates**: 28×28 bordered-less icon button `refresh-cw`, tooltip "Check for Updates (⌘R)". Scope-aware: checks the skills in the current view.
+7. **Inspector toggle**: 28×28 icon button `panel-right`, pressed state when inspector is shown.
+8. **Primary button** `+ Install Skill`: height `28px`, padding `0 12px`, `--accent` fill, `--accent-contrast` text, `--text-headline` weight 500, radius `--radius-sm`, leading `plus` 14px glyph. The only filled button in the main window.
 
 ### 3.5 Main content area
 
@@ -501,7 +501,7 @@ Background `--bg-canvas`. Max readable width is not constrained (it is a list), 
 - Height `44px`, padding `0 20px`.
 - Left: view title (`--text-title-3`), e.g. "Emil Design" or "Claude Code".
 - Right: secondary text `12 skills · 1 modified · 2 updates` (`--text-callout`, `--label-secondary`), then a sort/filter menu button (`arrow-up-down` 16px) with: Sort by Name / Recently Installed / Recently Updated; Show: All / Modified / Updates Available.
-- For a **harness view**, the header right side is a segmented choice: `Use Global (Default)` / `Override ▾` — see §4.1.
+- For a **harness view**, the header right side is a segmented choice: `Use Global (Default)` / `Override ▾` (see §4.1).
 
 **Skill list**:
 - Single column of rows (§5.3), `padding: 0 12px` so row hover surfaces have side margin, rows separated by a hairline inset `16px` from the leading edge (like macOS lists). No cards with borders.
@@ -543,8 +543,8 @@ Grouped "form" layout, macOS Settings style: label column `96px`, `--text-callou
 
 Footer actions (bottom-pinned, `padding: 12px 16px`, hairline top): `Move…` `Copy…` (bordered buttons) on the left; `Delete…` (plain, `--red-text`) on the right.
 
-**Customize tab** — see §4.6.
-**Updates tab** — see §4.5.
+**Customize tab**: see §4.6.
+**Updates tab**: see §4.5.
 
 ### 3.7 Utility views
 
@@ -594,7 +594,7 @@ Two scopes, one mental model:
 2. Backend performs the atomic swap and returns `{ profile, scope, harnesses, skillCount, elapsedMs }`.
 3. Toast appears bottom-center: **"Switched Claude Code to Emil Design · 4 skills active · 2ms"** (per-harness) or **"Switched to Emil Design · 6 harnesses · 4 skills · 3ms"** (global).
 4. Harness counts in the sidebar tick to new values (no counting animation; just swap with a `--dur-fast` opacity fade).
-5. On failure, revert optimistic state, toast becomes an error toast: "Couldn't switch Cursor — permission denied on ~/.cursor/skills" with `Details` action. Partial failures report which harnesses succeeded.
+5. On failure, revert optimistic state, toast becomes an error toast: "Couldn't switch Cursor: permission denied on ~/.cursor/skills" with `Details` action. Partial failures report which harnesses succeeded.
 
 No modal confirmation for switching. It is instant and reversible: the toast offers `Undo` (`⌘Z`) for 5s, which re-activates the previous profile.
 
@@ -748,7 +748,7 @@ Inspector `Customize` tab (auto-widens to 520px), or expanded sheet for comfort.
 
 - **File tree** (`160px`, collapsible with a splitter): `--text-callout`, row height `24px`, folder disclosure chevrons, amber `•` after files modified vs upstream, blue `•` for unsaved edits. Context menu: New File, New Folder, Rename, Delete, Reveal, Revert to Upstream.
 - **Editor**: CodeMirror 6 with a minimal theme from tokens: `--bg-code`, `--text-mono`, line numbers in `--diff-line-no`, active line `--bg-hover`, selection `--accent-tint-strong`, caret `--accent`. Markdown highlighting only (headings bold, frontmatter keys `--label-secondary`, code spans `--bg-control-sunken`). Soft-wrap on. No minimap.
-- **Saving**: explicit `⌘S` (and auto-save on blur/tab switch after 1s idle; setting). Saved edits write to the skill's store folder; since harnesses use symlinks, they see the change immediately — say so once in the first-save toast: "Saved · live in Claude Code and Cursor".
+- **Saving**: explicit `⌘S` (and auto-save on blur/tab switch after 1s idle; setting). Saved edits write to the skill's store folder; since harnesses use symlinks, they see the change immediately. Say so once in the first-save toast: "Saved · live in Claude Code and Cursor".
 - **Modified indicator**: once any file differs from the recorded upstream commit, the skill is "Modified": amber dot in the row, `Modified` pill in the inspector header, bottom bar text "Modified from upstream (N files)". `Revert ▾` menu: Revert This File / Revert All to Upstream (alert confirm).
 - Frontmatter validation: if `name`/`description` missing or malformed YAML, show an inline red underline and a bottom-bar message; Save still allowed (warn, don't block).
 
@@ -890,9 +890,9 @@ Three shapes, three jobs. Never mix them.
 | Backdrop | `--backdrop` over the whole window **except** the sidebar on macOS keeps vibrancy visible beneath; click backdrop does nothing for forms (prevents data loss), closes for read-only sheets | same |
 | Padding | `20px 24px` | `20px` |
 | Title | `--text-title-1`, `--tracking-tight`, margin-bottom `16px` | `--text-title-3` + body `--text-body` |
-| Form rows | label column `110px`, `--text-body` right-aligned `--label-secondary`; control column flex; row gap `12px` | — |
+| Form rows | label column `110px`, `--text-body` right-aligned `--label-secondary`; control column flex; row gap `12px` | - |
 | Footer | hairline top, `padding: 12px 24px`, buttons right-aligned, gap `8px`; destructive/secondary buttons left-aligned if present | buttons right-aligned |
-| Buttons | height `--control-height` (28px); primary filled accent; `Cancel` bordered | — |
+| Buttons | height `--control-height` (28px); primary filled accent; `Cancel` bordered | - |
 | Keyboard | `Esc` cancels, `Return` triggers default button, `⌘.` cancels; focus trapped; first field autofocused | same |
 | Motion | see §4.9 | same |
 | a11y | `role="dialog"`, `aria-modal="true"`, `aria-labelledby` → title | `role="alertdialog"` |
@@ -991,9 +991,9 @@ Copy:
 | Harness with no skills | `folder-open` | Codex has no skills | It follows Global → Emil Design, which is empty. | `Choose Profile…` |
 | Search, no results | `search` | No results for "anim" | Check the spelling or search all profiles. | `Search All Profiles` (plain) |
 | Updates, none | `check-circle` | Everything is up to date | Last checked 2 minutes ago. | `Check Again` |
-| Discovered, none | `scan-search` | No unmanaged skills | Skills added outside ez skills will appear here. | — |
+| Discovered, none | `scan-search` | No unmanaged skills | Skills added outside ez skills will appear here. | - |
 | Harness not found | `circle-dashed` | Cursor isn't installed | Expected skills at ~/.cursor/skills | `Choose Folder…` |
-| No inspector selection | — | (inspector shows) Select a skill to see details | — | — |
+| No inspector selection | - | (inspector shows) Select a skill to see details | - | - |
 
 ### 5.8 Menus & Popovers
 
@@ -1033,9 +1033,9 @@ Also mirrored in the native app menu (macOS) so they're discoverable.
 | `⇧⌘E` | Expand inspector tab to sheet | View ▸ Expand |
 | `⌘[` / `⌘]` | Previous / next inspector tab | View |
 | `⌘,` | Settings | ez skills ▸ Settings… |
-| `Space` | Toggle inspector for selection | — |
-| `Return` | Customize selection | — |
-| `Esc` | Close popover/sheet, clear search, deselect | — |
+| `Space` | Toggle inspector for selection | - |
+| `Return` | Customize selection | - |
+| `Esc` | Close popover/sheet, clear search, deselect | - |
 
 On Linux, `⌘` maps to `Ctrl` and `⌥` to `Alt`; shortcut hints render as `Ctrl+K` (with `+`, Linux convention). `Ctrl+Alt+digit` can collide with desktop workspace bindings (GNOME, KDE), so on Linux the per-harness switch uses `Ctrl+Shift+digit`. All shortcuts are listed (and rebindable) in Settings ▸ Shortcuts.
 
@@ -1083,7 +1083,7 @@ On Linux, `⌘` maps to `Ctrl` and `⌥` to `Alt`; shortcut hints render as `Ctr
 - No vibrancy: use `--bg-sidebar-solid`, `--bg-toolbar-solid`.
 - Font fallbacks: Inter (if bundled) → Cantarell/Ubuntu → system-ui. Bundle Inter Variable and JetBrains Mono for consistency (~400 KB) if visual parity matters; otherwise rely on system.
 - `-webkit-font-smoothing: antialiased` only on macOS dark mode surfaces (avoid on Linux, where it degrades rendering).
-- Shortcut glyphs render as text (`Ctrl+K`) — see §6.
+- Shortcut glyphs render as text (`Ctrl+K`); see §6.
 
 Platform detection: backend exposes `platform()`; set `<html data-platform="macos|linux">` before first paint (inline in `index.html` via Tauri `os` plugin or an injected global) to avoid layout flash.
 
