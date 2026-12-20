@@ -91,6 +91,7 @@ export interface SetupSnapshotInfo {
 export interface StateSnapshot {
   state: AppState;
   vaultDir: string;
+  mcpBinaryPath: string;
   platform: string;
   initialBackup: InitialBackupInfo | null;
   savedSnapshots: SetupSnapshotInfo[];

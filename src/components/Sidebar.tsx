@@ -1,5 +1,6 @@
 import React, { useRef, useState } from "react";
 import {
+  ArrowUpCircle,
   Plus,
   RefreshCw,
   ScanSearch,
@@ -7,6 +8,7 @@ import {
   Pause,
   Trash2,
 } from "lucide-react";
+import type { AppUpdater } from "../hooks/useAppUpdater";
 import type { AppState, Harness, Profile } from "../types";
 import {
   getEffectiveProfileId,
@@ -34,6 +36,7 @@ interface SidebarProps {
   onCreateProfile: (name: string) => Promise<void>;
   onDeleteProfile: (profile: Profile) => void;
   onOpenAddHarness: () => void;
+  appUpdater: AppUpdater;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -47,6 +50,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCreateProfile,
   onDeleteProfile,
   onOpenAddHarness,
+  appUpdater,
 }) => {
   const [creatingProfile, setCreatingProfile] = useState(false);
   const [newProfileName, setNewProfileName] = useState("");
@@ -349,6 +353,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           className={`sidebar-item ${
             activeView.type === "settings" ? "selected" : ""
           }`}
+          style={{ flex: 1, minWidth: 0 }}
           onClick={() => onSelectView({ type: "settings" })}
         >
           <span className="sidebar-glyph">
@@ -356,6 +361,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </span>
           <span className="sidebar-label">Settings</span>
         </button>
+
+        {appUpdater.state.availableVersion && (
+          <button
+            type="button"
+            className="sidebar-update-btn"
+            disabled={appUpdater.state.phase === "installing"}
+            title={`Update ez skills to v${appUpdater.state.availableVersion}`}
+            onClick={() => void appUpdater.installUpdate()}
+          >
+            <ArrowUpCircle
+              size={13}
+              strokeWidth={2}
+              className={appUpdater.state.phase === "installing" ? "spin" : ""}
+            />
+            <span>
+              {appUpdater.state.phase === "installing"
+                ? appUpdater.state.progress !== null
+                  ? `${appUpdater.state.progress}%`
+                  : "…"
+                : "Update"}
+            </span>
+          </button>
+        )}
       </div>
     </aside>
   );

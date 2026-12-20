@@ -1,5 +1,6 @@
-import React, { useState } from "react";
-import { Trash2 } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { Check, Copy, Download, RefreshCw, Trash2 } from "lucide-react";
+import type { AppUpdater } from "../hooks/useAppUpdater";
 import type {
   AppState,
   InitialBackupInfo,
@@ -11,11 +12,13 @@ import { HarnessIcon } from "../components/HarnessIcon";
 export const SettingsView: React.FC<{
   state: AppState;
   vaultDir: string;
+  mcpBinaryPath: string;
   initialBackup: InitialBackupInfo | null;
   savedSnapshots: SetupSnapshotInfo[];
   discoveredCount: number;
   theme: "system" | "light" | "dark";
   singleClickActivate: boolean;
+  appUpdater: AppUpdater;
   onChangeTheme: (t: "system" | "light" | "dark") => void;
   onChangeSingleClick: (v: boolean) => void;
   onToggleHarness: (harnessId: string, enabled: boolean) => void;
@@ -29,11 +32,13 @@ export const SettingsView: React.FC<{
 }> = ({
   state,
   vaultDir,
+  mcpBinaryPath,
   initialBackup,
   savedSnapshots,
   discoveredCount,
   theme,
   singleClickActivate,
+  appUpdater,
   onChangeTheme,
   onChangeSingleClick,
   onToggleHarness,
@@ -47,6 +52,34 @@ export const SettingsView: React.FC<{
 }) => {
   const [snapshotName, setSnapshotName] = useState("");
   const [savingSnap, setSavingSnap] = useState(false);
+  const [copiedMcp, setCopiedMcp] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const handleCopyMcpConfig = async () => {
+    const snippet = JSON.stringify(
+      { "ez-skills": { command: mcpBinaryPath, args: [] } },
+      null,
+      2
+    );
+    try {
+      await navigator.clipboard?.writeText(snippet);
+      setCopiedMcp(true);
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopiedMcp(false), 1600);
+    } catch {
+      // clipboard unavailable
+    }
+  };
+
+  const updater = appUpdater.state;
+  const checkingApp = updater.phase === "checking";
+  const installingApp = updater.phase === "installing";
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -281,6 +314,91 @@ export const SettingsView: React.FC<{
               </div>
             </div>
           ))}
+        </div>
+      </div>
+
+      <div>
+        <div className="meta-group-title" style={{ marginBottom: 8 }}>
+          App Updates & MCP Server
+        </div>
+        <div className="settings-card">
+          <div className="settings-row">
+            <div className="settings-row-info">
+              <span className="settings-row-title">
+                ez skills{updater.currentVersion ? ` v${updater.currentVersion}` : ""}
+              </span>
+              <span className="settings-row-desc">
+                {installingApp
+                  ? `Downloading & installing update${
+                      updater.progress !== null ? ` (${updater.progress}%)` : "…"
+                    }`
+                  : updater.error
+                  ? updater.error
+                  : updater.phase === "available" && updater.availableVersion
+                  ? `Version ${updater.availableVersion} is available`
+                  : updater.phase === "upToDate"
+                  ? "ez skills is up to date"
+                  : "Checks GitHub Releases for signed desktop & MCP updates."}
+              </span>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              {updater.availableVersion && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={installingApp}
+                  onClick={() => void appUpdater.installUpdate()}
+                >
+                  <Download size={12} strokeWidth={1.8} />
+                  {installingApp
+                    ? "Installing…"
+                    : `Install v${updater.availableVersion}`}
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-bordered btn-sm"
+                disabled={checkingApp || installingApp}
+                onClick={() => void appUpdater.checkForUpdate(false)}
+              >
+                <RefreshCw
+                  size={12}
+                  strokeWidth={1.7}
+                  className={checkingApp ? "spin" : ""}
+                />
+                {checkingApp ? "Checking…" : "Check for Updates"}
+              </button>
+            </div>
+          </div>
+
+          <div className="settings-row">
+            <div className="settings-row-info">
+              <span className="settings-row-title">MCP Server Binary</span>
+              <span
+                className="settings-row-desc selectable"
+                style={{ font: "var(--text-mono-small)" }}
+              >
+                {mcpBinaryPath}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-bordered btn-sm"
+              onClick={() => void handleCopyMcpConfig()}
+            >
+              {copiedMcp ? (
+                <>
+                  <Check size={12} strokeWidth={2} />
+                  Copied Config
+                </>
+              ) : (
+                <>
+                  <Copy size={12} strokeWidth={1.7} />
+                  Copy MCP JSON
+                </>
+              )}
+            </button>
+          </div>
         </div>
       </div>
 

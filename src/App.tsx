@@ -6,6 +6,7 @@ import { Sidebar, type ActiveView } from "./components/Sidebar";
 import { SkillList } from "./components/SkillList";
 import { Toast } from "./components/Toast";
 import { Toolbar } from "./components/Toolbar";
+import { useAppUpdater } from "./hooks/useAppUpdater";
 import { useToast } from "./hooks/useToast";
 import type {
   AppState,
@@ -27,6 +28,7 @@ import { UpdatesView } from "./views/UpdatesView";
 export const App: React.FC = () => {
   const [state, setState] = useState<AppState | null>(null);
   const [vaultDir, setVaultDir] = useState("");
+  const [mcpBinaryPath, setMcpBinaryPath] = useState("");
   const [initialBackup, setInitialBackup] = useState<InitialBackupInfo | null>(
     null
   );
@@ -67,10 +69,24 @@ export const App: React.FC = () => {
 
   const { toast, showToast, dismissToast } = useToast();
 
+  const appUpdater = useAppUpdater({
+    onUpdateFound: (version, installNow) => {
+      showToast(`ez skills v${version} is available`, {
+        actionLabel: "Update",
+        onAction: installNow,
+        durationMs: 8000,
+      });
+    },
+    onError: (msg) => {
+      showToast(msg, { kind: "error" });
+    },
+  });
+
   const refreshState = useCallback(async () => {
     const snap = await api.getSnapshot();
     setState(snap.state);
     setVaultDir(snap.vaultDir);
+    setMcpBinaryPath(snap.mcpBinaryPath);
     setInitialBackup(snap.initialBackup);
     setSavedSnapshots(snap.savedSnapshots);
     setPlatform(snap.platform);
@@ -496,6 +512,7 @@ export const App: React.FC = () => {
             setActiveModal({ type: "deleteProfile", profile })
           }
           onOpenAddHarness={() => setActiveModal({ type: "addHarness" })}
+          appUpdater={appUpdater}
         />
       )}
 
@@ -683,11 +700,13 @@ export const App: React.FC = () => {
               <SettingsView
                 state={state}
                 vaultDir={vaultDir}
+                mcpBinaryPath={mcpBinaryPath}
                 initialBackup={initialBackup}
                 savedSnapshots={savedSnapshots}
                 discoveredCount={discovered.length}
                 theme={theme}
                 singleClickActivate={singleClickActivate}
+                appUpdater={appUpdater}
                 onChangeTheme={setTheme}
                 onChangeSingleClick={setSingleClickActivate}
                 onToggleHarness={(harnessId, enabled) =>
