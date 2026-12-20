@@ -501,6 +501,7 @@ pub struct SetupSnapshotInfo {
 pub struct StateSnapshot {
     pub state: AppState,
     pub vault_dir: String,
+    pub mcp_binary_path: String,
     pub platform: String,
     pub initial_backup: Option<InitialBackupInfo>,
     pub saved_snapshots: Vec<SetupSnapshotInfo>,

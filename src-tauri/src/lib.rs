@@ -1,3 +1,5 @@
+mod sidecar;
+
 use ez_skills_core::installer;
 use ez_skills_core::manager::check_all_skills_unlocked;
 use ez_skills_core::models::{
@@ -484,8 +486,12 @@ async fn delete_setup_snapshot(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let manager = SkillManager::new().expect("Failed to initialize ez skills manager");
+    sidecar::sync_bundled_mcp_binary(manager.paths());
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(SharedManager(Arc::new(Mutex::new(manager))))
         .invoke_handler(tauri::generate_handler![
             get_snapshot,

@@ -45,6 +45,12 @@ impl StoragePaths {
         self.root_dir.join("history")
     }
 
+    pub fn mcp_binary_path(&self) -> PathBuf {
+        self.root_dir
+            .join("bin")
+            .join(format!("ez-skills-mcp{}", std::env::consts::EXE_SUFFIX))
+    }
+
     pub fn skill_vault_dir(&self, skill_id: &str) -> PathBuf {
         self.vault_dir().join(skill_id)
     }
@@ -81,6 +87,16 @@ pub fn lock_exclusive(paths: &StoragePaths) -> CoreResult<File> {
 
 /// Atomically write bytes to `target_path` using a unique sibling temporary file.
 pub fn atomic_write_file(target_path: &Path, content: &[u8]) -> CoreResult<()> {
+    atomic_write_inner(target_path, content, false)
+}
+
+/// Atomically write an executable binary to `target_path`, setting `0o755` on the temp file
+/// BEFORE persisting so there is no non-executable window or symlink-following chmod.
+pub fn atomic_write_executable_file(target_path: &Path, content: &[u8]) -> CoreResult<()> {
+    atomic_write_inner(target_path, content, true)
+}
+
+fn atomic_write_inner(target_path: &Path, content: &[u8], executable: bool) -> CoreResult<()> {
     let parent = target_path
         .parent()
         .ok_or_else(|| CoreError::InvalidInput("Target path has no parent directory".into()))?;
@@ -88,6 +104,14 @@ pub fn atomic_write_file(target_path: &Path, content: &[u8]) -> CoreResult<()> {
     let mut tmp = NamedTempFile::new_in(parent)?;
     tmp.write_all(content)?;
     tmp.flush()?;
+    #[cfg(unix)]
+    if executable {
+        use std::os::unix::fs::PermissionsExt;
+        tmp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o755))?;
+    }
+    #[cfg(not(unix))]
+    let _ = executable;
     tmp.persist(target_path).map_err(|e| CoreError::Io(e.error))?;
     Ok(())
 }

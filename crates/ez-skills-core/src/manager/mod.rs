@@ -78,6 +78,7 @@ impl SkillManager {
         Ok(StateSnapshot {
             state: self.state.clone(),
             vault_dir: self.paths.vault_dir().to_string_lossy().to_string(),
+            mcp_binary_path: self.paths.mcp_binary_path().to_string_lossy().to_string(),
             platform: std::env::consts::OS.to_string(),
             initial_backup: backup::get_initial_backup_info(&self.paths),
             saved_snapshots: backup::list_setup_snapshots(&self.paths),
