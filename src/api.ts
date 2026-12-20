@@ -89,6 +89,17 @@ export const api = {
       targetScope: targetScope ?? null,
     }),
 
+  moveSkillsBatch: (
+    skillIds: string[],
+    targetProfileId: string,
+    targetScope?: SkillScope | null
+  ) =>
+    invoke<[Skill[], SyncReport]>("move_skills_batch", {
+      skillIds,
+      targetProfileId,
+      targetScope: targetScope ?? null,
+    }),
+
   copySkill: (
     skillId: string,
     targetProfileId: string,
@@ -100,11 +111,25 @@ export const api = {
       targetScope: targetScope ?? null,
     }),
 
+  copySkillsBatch: (
+    skillIds: string[],
+    targetProfileId: string,
+    targetScope?: SkillScope | null
+  ) =>
+    invoke<[Skill[], SyncReport]>("copy_skills_batch", {
+      skillIds,
+      targetProfileId,
+      targetScope: targetScope ?? null,
+    }),
+
   toggleSkill: (skillId: string, enabled: boolean) =>
     invoke<[Skill, SyncReport]>("toggle_skill", { skillId, enabled }),
 
   setSkillGroup: (skillId: string, group: string | null) =>
     invoke<Skill>("set_skill_group", { skillId, group }),
+
+  setSkillsGroupBatch: (skillIds: string[], group: string | null) =>
+    invoke<Skill[]>("set_skills_group_batch", { skillIds, group }),
 
   renameSkillGroup: (
     profileId: string,

@@ -1,14 +1,20 @@
-import type { Harness, SkillOrigin, SkillScope } from "./types";
+import type { AppState, Harness, SkillOrigin, SkillScope } from "./types";
+
+export function getEffectiveProfileId(state: AppState, harnessId: string): string {
+  return state.harnessProfileOverrides[harnessId] ?? state.activeGlobalProfileId;
+}
+
+export function getVisibleHarnesses(harnesses: Harness[]): Harness[] {
+  return harnesses.filter((h) => h.installed || h.enabled || h.custom);
+}
 
 export function scopeMatchesHarness(scope: SkillScope, harnessId: string): boolean {
   if (scope.type === "global") return true;
-  if (scope.type === "harness") return scope.harnessId === harnessId;
   return scope.harnessIds.includes(harnessId);
 }
 
 export function scopeHarnessIds(scope: SkillScope): string[] {
   if (scope.type === "global") return [];
-  if (scope.type === "harness") return [scope.harnessId];
   return scope.harnessIds;
 }
 

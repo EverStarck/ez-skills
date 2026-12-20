@@ -56,7 +56,7 @@ export const InstallSheet: React.FC<InstallSheetProps> = ({
   const [profileId, setProfileId] = useState(defaultProfileId);
   const [scope, setScope] = useState<SkillScope>(
     defaultHarnessId
-      ? { type: "harness", harnessId: defaultHarnessId }
+      ? { type: "harnesses", harnessIds: [defaultHarnessId] }
       : { type: "global" }
   );
 

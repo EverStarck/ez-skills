@@ -1,7 +1,7 @@
 import React from "react";
 import { Check } from "lucide-react";
 import type { Harness, SkillScope } from "../types";
-import { scopeHarnessIds } from "../utils";
+import { getVisibleHarnesses, scopeHarnessIds } from "../utils";
 import { HarnessIcon } from "./HarnessIcon";
 
 interface ScopePickerProps {
@@ -15,9 +15,7 @@ export const ScopePicker: React.FC<ScopePickerProps> = ({
   value,
   onChange,
 }) => {
-  const visibleHarnesses = harnesses.filter(
-    (h) => h.installed || h.enabled || h.custom
-  );
+  const visibleHarnesses = getVisibleHarnesses(harnesses);
   const isGlobal = value.type === "global";
   const selectedIds = new Set(scopeHarnessIds(value));
 
@@ -43,11 +41,7 @@ export const ScopePicker: React.FC<ScopePickerProps> = ({
       next.add(id);
     }
     const arr = Array.from(next);
-    if (arr.length === 1) {
-      onChange({ type: "harness", harnessId: arr[0] });
-    } else {
-      onChange({ type: "harnesses", harnessIds: arr });
-    }
+    onChange({ type: "harnesses", harnessIds: arr });
   };
 
   return (

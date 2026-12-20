@@ -19,7 +19,6 @@ export interface Profile {
 
 export type SkillScope =
   | { type: "global" }
-  | { type: "harness"; harnessId: string }
   | { type: "harnesses"; harnessIds: string[] };
 
 export type SkillOrigin =

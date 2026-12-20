@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Check, Search } from "lucide-react";
 import type { AppState } from "../types";
-import { modKey } from "../utils";
+import { getEffectiveProfileId, getVisibleHarnesses, modKey } from "../utils";
 
 interface QuickSwitcherProps {
   state: AppState;
@@ -41,7 +41,7 @@ export const QuickSwitcher: React.FC<QuickSwitcherProps> = ({
   const currentActiveProfileId =
     scope === "global"
       ? state.activeGlobalProfileId
-      : state.harnessProfileOverrides[scope] ?? state.activeGlobalProfileId;
+      : getEffectiveProfileId(state, scope);
 
   const commit = (profileId: string) => {
     if (scope === "global") {
@@ -72,9 +72,7 @@ export const QuickSwitcher: React.FC<QuickSwitcherProps> = ({
             onChange={(e) => setScope(e.target.value)}
           >
             <option value="global">Global</option>
-            {state.harnesses
-              .filter((h) => h.installed || h.enabled || h.custom)
-              .map((h) => (
+            {getVisibleHarnesses(state.harnesses).map((h) => (
                 <option key={h.id} value={h.id}>
                   {h.name}
                 </option>

@@ -1,46 +1,35 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, XOctagon } from "lucide-react";
 import { api } from "./api";
+import { AppModals, type ActiveModal } from "./components/AppModals";
+import { Inspector, type InspectorTab } from "./components/Inspector";
+import { Sidebar, type ActiveView } from "./components/Sidebar";
+import { SkillList } from "./components/SkillList";
+import { Toast } from "./components/Toast";
+import { Toolbar } from "./components/Toolbar";
+import { useToast } from "./hooks/useToast";
 import type {
   AppState,
   DiscoveredSkill,
   InitialBackupInfo,
-  Profile,
   SetupSnapshotInfo,
   Skill,
-  SkillScope,
   UpdateCheckResult,
 } from "./types";
-import { Sidebar, type ActiveView } from "./components/Sidebar";
-import { Toolbar } from "./components/Toolbar";
-import { SkillList } from "./components/SkillList";
-import { Inspector, type InspectorTab } from "./components/Inspector";
-import { QuickSwitcher } from "./components/QuickSwitcher";
-import { InstallSheet } from "./components/InstallSheet";
 import {
-  AddHarnessSheet,
-  DeleteAlert,
-  DeleteHarnessSkillAlert,
-  DiscoveredView,
-  MoveCopyModal,
-  SettingsView,
-  UpdatesView,
-} from "./components/Modals";
-import { formatDurationMs, scopeMatchesHarness } from "./utils";
-
-interface ToastState {
-  id: number;
-  kind: "success" | "warn" | "error";
-  message: string;
-  timing?: string;
-  actionLabel?: string;
-  onAction?: () => void;
-}
+  formatDurationMs,
+  getEffectiveProfileId,
+  scopeMatchesHarness,
+} from "./utils";
+import { DiscoveredView } from "./views/DiscoveredView";
+import { SettingsView } from "./views/SettingsView";
+import { UpdatesView } from "./views/UpdatesView";
 
 export const App: React.FC = () => {
   const [state, setState] = useState<AppState | null>(null);
   const [vaultDir, setVaultDir] = useState("");
-  const [initialBackup, setInitialBackup] = useState<InitialBackupInfo | null>(null);
+  const [initialBackup, setInitialBackup] = useState<InitialBackupInfo | null>(
+    null
+  );
   const [savedSnapshots, setSavedSnapshots] = useState<SetupSnapshotInfo[]>([]);
   const [platform, setPlatform] = useState("macos");
   const [discovered, setDiscovered] = useState<DiscoveredSkill[]>([]);
@@ -59,22 +48,8 @@ export const App: React.FC = () => {
   const [scrolled, setScrolled] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
-  // Modals & Popovers
-  const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
-  const [installOpen, setInstallOpen] = useState(false);
-  const [addHarnessOpen, setAddHarnessOpen] = useState(false);
-  const [moveCopyTarget, setMoveCopyTarget] = useState<{
-    skill: Skill;
-    mode: "move" | "copy";
-  } | null>(null);
-  const [deleteSkillTarget, setDeleteSkillTarget] = useState<Skill | null>(null);
-  const [deleteProfileTarget, setDeleteProfileTarget] = useState<Profile | null>(null);
-  const [confirmScratchOpen, setConfirmScratchOpen] = useState(false);
-  const [confirmRestoreOpen, setConfirmRestoreOpen] = useState(false);
-  const [restoreSnapshotTarget, setRestoreSnapshotTarget] =
-    useState<SetupSnapshotInfo | null>(null);
+  const [activeModal, setActiveModal] = useState<ActiveModal>(null);
 
-  // Updates tracking
   const [checkingIds, setCheckingIds] = useState<Set<string>>(new Set());
   const [checkingAll, setCheckingAll] = useState(false);
   const [applyingUpdate, setApplyingUpdate] = useState(false);
@@ -82,50 +57,15 @@ export const App: React.FC = () => {
     Record<string, UpdateCheckResult>
   >({});
 
-  // Preferences (persisted in localStorage)
   const [theme, setTheme] = useState<"system" | "light" | "dark">(() => {
     const saved = localStorage.getItem("ez-skills-theme");
     return saved === "light" || saved === "dark" ? saved : "system";
   });
-  const [singleClickActivate, setSingleClickActivate] = useState<boolean>(() => {
-    return localStorage.getItem("ez-skills-single-click") === "true";
-  });
-
-  // Toast
-  const [toast, setToast] = useState<ToastState | null>(null);
-  const toastTimer = useRef<number | null>(null);
-
-  const showToast = useCallback(
-    (
-      message: string,
-      opts?: {
-        kind?: "success" | "warn" | "error";
-        timing?: string;
-        actionLabel?: string;
-        onAction?: () => void;
-        durationMs?: number;
-      }
-    ) => {
-      if (toastTimer.current) {
-        window.clearTimeout(toastTimer.current);
-      }
-      const next: ToastState = {
-        id: Date.now(),
-        kind: opts?.kind ?? "success",
-        message,
-        timing: opts?.timing,
-        actionLabel: opts?.actionLabel,
-        onAction: opts?.onAction,
-      };
-      setToast(next);
-      if (next.kind !== "error") {
-        toastTimer.current = window.setTimeout(() => {
-          setToast((curr) => (curr?.id === next.id ? null : curr));
-        }, opts?.durationMs ?? (opts?.actionLabel ? 5000 : 2800));
-      }
-    },
-    []
+  const [singleClickActivate, setSingleClickActivate] = useState<boolean>(
+    () => localStorage.getItem("ez-skills-single-click") === "true"
   );
+
+  const { toast, showToast, dismissToast } = useToast();
 
   const refreshState = useCallback(async () => {
     const snap = await api.getSnapshot();
@@ -148,17 +88,35 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  // Initial load
+  /** Unified IPC action runner that refreshes state and surfaces errors as toasts. */
+  const runAction = useCallback(
+    async <T,>(
+      fn: () => Promise<T>,
+      onSuccess?: (res: T) => void | Promise<void>,
+      errorPrefix = "Action failed"
+    ) => {
+      try {
+        const res = await fn();
+        await refreshState();
+        if (onSuccess) await onSuccess(res);
+      } catch (err) {
+        showToast(`${errorPrefix}: ${err}`, { kind: "error" });
+      }
+    },
+    [refreshState, showToast]
+  );
+
   useEffect(() => {
     refreshState()
       .then((s) => {
         setActiveView({ type: "profile", profileId: s.activeGlobalProfileId });
       })
-      .catch((err) => showToast(`Failed to load state: ${err}`, { kind: "error" }));
+      .catch((err) =>
+        showToast(`Failed to load state: ${err}`, { kind: "error" })
+      );
     refreshDiscovered();
   }, [refreshState, refreshDiscovered, showToast]);
 
-  // Apply theme attribute
   useEffect(() => {
     localStorage.setItem("ez-skills-theme", theme);
     if (theme === "system") {
@@ -175,7 +133,6 @@ export const App: React.FC = () => {
     );
   }, [singleClickActivate]);
 
-  // Window active/inactive focus state (also reload state in case MCP modified it)
   useEffect(() => {
     const onFocus = () => {
       document.documentElement.dataset.windowActive = "true";
@@ -193,8 +150,6 @@ export const App: React.FC = () => {
     };
   }, [refreshState]);
 
-  // ─── Actions ───────────────────────────────────────────────────────────────
-
   const handleActivateGlobalProfile = useCallback(
     async (profileId: string) => {
       if (!state) return;
@@ -202,7 +157,6 @@ export const App: React.FC = () => {
       const targetProfile = state.profiles.find((p) => p.id === profileId);
       if (!targetProfile) return;
 
-      // Optimistic update for instant feel
       setState((curr) =>
         curr ? { ...curr, activeGlobalProfileId: profileId } : curr
       );
@@ -217,14 +171,11 @@ export const App: React.FC = () => {
             actionLabel: prevProfileId !== profileId ? "Undo" : undefined,
             onAction:
               prevProfileId !== profileId
-                ? () => {
-                    handleActivateGlobalProfile(prevProfileId);
-                  }
+                ? () => void handleActivateGlobalProfile(prevProfileId)
                 : undefined,
           }
         );
       } catch (err) {
-        // Rollback
         setState((curr) =>
           curr ? { ...curr, activeGlobalProfileId: prevProfileId } : curr
         );
@@ -240,7 +191,6 @@ export const App: React.FC = () => {
       const harness = state.harnesses.find((h) => h.id === harnessId);
       const prevOverride = state.harnessProfileOverrides[harnessId] ?? null;
 
-      // Optimistic update
       setState((curr) => {
         if (!curr) return curr;
         const nextOverrides = { ...curr.harnessProfileOverrides };
@@ -260,9 +210,8 @@ export const App: React.FC = () => {
           {
             timing: formatDurationMs(report.durationMs),
             actionLabel: "Undo",
-            onAction: () => {
-              handleSwitchHarnessProfile(harnessId, prevOverride);
-            },
+            onAction: () =>
+              void handleSwitchHarnessProfile(harnessId, prevOverride),
           }
         );
       } catch (err) {
@@ -305,6 +254,7 @@ export const App: React.FC = () => {
   );
 
   const handleCheckAllUpdates = useCallback(async () => {
+    if (checkingAll) return;
     setCheckingAll(true);
     try {
       const results = await api.checkAllUpdates();
@@ -317,10 +267,13 @@ export const App: React.FC = () => {
       setUpdateResults((prev) => ({ ...prev, ...map }));
       await refreshState();
       if (updatesFound > 0) {
-        showToast(`${updatesFound} ${updatesFound === 1 ? "update" : "updates"} available`, {
-          actionLabel: "Show",
-          onAction: () => setActiveView({ type: "updates" }),
-        });
+        showToast(
+          `${updatesFound} ${updatesFound === 1 ? "update" : "updates"} available`,
+          {
+            actionLabel: "Show",
+            onAction: () => setActiveView({ type: "updates" }),
+          }
+        );
       } else {
         showToast(`All ${results.length} skills are up to date`);
       }
@@ -329,7 +282,7 @@ export const App: React.FC = () => {
     } finally {
       setCheckingAll(false);
     }
-  }, [refreshState, showToast]);
+  }, [checkingAll, refreshState, showToast]);
 
   const handleApplyUpdate = useCallback(
     async (skillId: string) => {
@@ -358,7 +311,9 @@ export const App: React.FC = () => {
     async (skill: Skill) => {
       setApplyingUpdate(true);
       try {
-        await api.copySkill(skill.id, skill.profileId, skill.scope);
+        const [copy] = await api.copySkill(skill.id, skill.profileId, skill.scope);
+        // Pause the backup copy so only the updated skill is symlinked into active harnesses
+        await api.toggleSkill(copy.id, false);
         const [updated, report] = await api.applySkillUpdate(skill.id);
         setUpdateResults((prev) => {
           const next = { ...prev };
@@ -378,8 +333,7 @@ export const App: React.FC = () => {
     [refreshState, showToast]
   );
 
-  // ─── Global Keyboard Shortcuts (§6) ────────────────────────────────────────
-
+  // Global keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = platform === "macos" ? e.metaKey : e.ctrlKey;
@@ -388,12 +342,14 @@ export const App: React.FC = () => {
 
       if (mod && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setQuickSwitcherOpen((v) => !v);
+        setActiveModal((curr) =>
+          curr?.type === "quickSwitcher" ? null : { type: "quickSwitcher" }
+        );
         return;
       }
       if (mod && e.key.toLowerCase() === "n" && !e.shiftKey) {
         e.preventDefault();
-        setInstallOpen(true);
+        setActiveModal({ type: "install" });
         return;
       }
       if (mod && e.key.toLowerCase() === "f") {
@@ -401,9 +357,9 @@ export const App: React.FC = () => {
         searchInputRef.current?.focus();
         return;
       }
-      if (mod && e.key.toLowerCase() === "r") {
+      if (mod && e.key.toLowerCase() === "r" && !inInput) {
         e.preventDefault();
-        handleCheckAllUpdates();
+        void handleCheckAllUpdates();
         return;
       }
       if (mod && e.altKey && e.key.toLowerCase() === "i") {
@@ -411,7 +367,7 @@ export const App: React.FC = () => {
         setInspectorOpen((v) => !v);
         return;
       }
-      if (e.ctrlKey && e.metaKey && e.key.toLowerCase() === "s") {
+      if (mod && e.shiftKey && e.key.toLowerCase() === "s") {
         e.preventDefault();
         setSidebarCollapsed((v) => !v);
         return;
@@ -426,23 +382,23 @@ export const App: React.FC = () => {
         setActiveView({ type: "settings" });
         return;
       }
-      // ⌘1 - ⌘9 quick global profile switch
-      if (mod && !e.shiftKey && !e.altKey && e.key >= "1" && e.key <= "9" && state) {
-        const idx = parseInt(e.key, 10) - 1;
-        const target = state.profiles[idx];
+      if (
+        mod &&
+        !e.shiftKey &&
+        !e.altKey &&
+        e.key >= "1" &&
+        e.key <= "9" &&
+        state
+      ) {
+        const target = state.profiles[parseInt(e.key, 10) - 1];
         if (target) {
           e.preventDefault();
-          handleActivateGlobalProfile(target.id);
+          void handleActivateGlobalProfile(target.id);
         }
         return;
       }
       if (e.key === "Escape" && !inInput) {
-        setQuickSwitcherOpen(false);
-        setInstallOpen(false);
-        setAddHarnessOpen(false);
-        setMoveCopyTarget(null);
-        setDeleteSkillTarget(null);
-        setDeleteProfileTarget(null);
+        setActiveModal(null);
         setInspectorExpanded(false);
       }
     };
@@ -456,17 +412,13 @@ export const App: React.FC = () => {
     handleCheckAllUpdates,
   ]);
 
-  // ─── Derived View Data ─────────────────────────────────────────────────────
-
   const visibleSkills = useMemo(() => {
     if (!state) return [];
     let list: Skill[] = [];
     if (activeView.type === "profile") {
       list = state.skills.filter((s) => s.profileId === activeView.profileId);
     } else if (activeView.type === "harness") {
-      const effPid =
-        state.harnessProfileOverrides[activeView.harnessId] ??
-        state.activeGlobalProfileId;
+      const effPid = getEffectiveProfileId(state, activeView.harnessId);
       list = state.skills.filter(
         (s) =>
           s.profileId === effPid &&
@@ -492,8 +444,13 @@ export const App: React.FC = () => {
 
   if (!state) {
     return (
-      <div className="app-shell" style={{ alignItems: "center", justifyContent: "center" }}>
-        <span style={{ color: "var(--label-secondary)" }}>Loading ez skills…</span>
+      <div
+        className="app-shell"
+        style={{ alignItems: "center", justifyContent: "center" }}
+      >
+        <span style={{ color: "var(--label-secondary)" }}>
+          Loading ez skills…
+        </span>
       </div>
     );
   }
@@ -511,8 +468,7 @@ export const App: React.FC = () => {
     activeView.type === "profile"
       ? activeView.profileId
       : activeView.type === "harness"
-      ? state.harnessProfileOverrides[activeView.harnessId] ??
-        state.activeGlobalProfileId
+      ? getEffectiveProfileId(state, activeView.harnessId)
       : state.activeGlobalProfileId;
 
   return (
@@ -524,36 +480,22 @@ export const App: React.FC = () => {
           activeView={activeView}
           discoveredCount={discovered.length}
           singleClickActivate={singleClickActivate}
-          onSelectView={(v) => setActiveView(v)}
+          onSelectView={setActiveView}
           onActivateGlobalProfile={handleActivateGlobalProfile}
-          onCreateProfile={async (name) => {
-            try {
-              const p = await api.createProfile(name, "", "blue");
-              await refreshState();
-              setActiveView({ type: "profile", profileId: p.id });
-              showToast(`Created profile "${p.name}"`);
-            } catch (err) {
-              showToast(`Could not create profile: ${err}`, { kind: "error" });
-            }
-          }}
-          onDeleteProfile={(p) => setDeleteProfileTarget(p)}
-          onOpenAddHarness={() => setAddHarnessOpen(true)}
-          onDropSkillOnProfile={async (skillId, targetProfileId, copy) => {
-            const targetP = state.profiles.find((p) => p.id === targetProfileId);
-            try {
-              if (copy) {
-                const [s] = await api.copySkill(skillId, targetProfileId);
-                await refreshState();
-                showToast(`Copied ${s.name} to ${targetP?.name ?? targetProfileId}`);
-              } else {
-                const [s] = await api.moveSkill(skillId, targetProfileId);
-                await refreshState();
-                showToast(`Moved ${s.name} to ${targetP?.name ?? targetProfileId}`);
-              }
-            } catch (err) {
-              showToast(`Action failed: ${err}`, { kind: "error" });
-            }
-          }}
+          onCreateProfile={(name) =>
+            runAction(
+              () => api.createProfile(name, "", "blue"),
+              (p) => {
+                setActiveView({ type: "profile", profileId: p.id });
+                showToast(`Created profile "${p.name}"`);
+              },
+              "Could not create profile"
+            )
+          }
+          onDeleteProfile={(profile) =>
+            setActiveModal({ type: "deleteProfile", profile })
+          }
+          onOpenAddHarness={() => setActiveModal({ type: "addHarness" })}
         />
       )}
 
@@ -570,10 +512,10 @@ export const App: React.FC = () => {
           checkingUpdates={checkingAll}
           onToggleSidebar={() => setSidebarCollapsed((v) => !v)}
           onToggleInspector={() => setInspectorOpen((v) => !v)}
-          onOpenQuickSwitcher={() => setQuickSwitcherOpen(true)}
+          onOpenQuickSwitcher={() => setActiveModal({ type: "quickSwitcher" })}
           onSearchChange={setSearchQuery}
           onCheckUpdates={handleCheckAllUpdates}
-          onOpenInstall={() => setInstallOpen(true)}
+          onOpenInstall={() => setActiveModal({ type: "install" })}
         />
 
         <div className="workspace-body">
@@ -581,7 +523,8 @@ export const App: React.FC = () => {
             className="content-pane"
             onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 4)}
           >
-            {(activeView.type === "profile" || activeView.type === "harness") && (
+            {(activeView.type === "profile" ||
+              activeView.type === "harness") && (
               <SkillList
                 state={state}
                 title={currentProfile?.name ?? currentHarness?.name ?? "Skills"}
@@ -604,88 +547,93 @@ export const App: React.FC = () => {
                   setSelectedSkillId(id);
                   setInspectorTab("updates");
                   setInspectorOpen(true);
-                  if (!updateResults[id]) {
-                    handleCheckSkillUpdate(id);
-                  }
+                  if (!updateResults[id]) void handleCheckSkillUpdate(id);
                 }}
                 onCheckUpdate={handleCheckSkillUpdate}
                 onMoveCopySkill={(skill) =>
-                  setMoveCopyTarget({ skill, mode: "move" })
+                  setActiveModal({ type: "moveCopy", skill, mode: "move" })
                 }
-                onDeleteSkill={(skill) => setDeleteSkillTarget(skill)}
-                onSetSkillGroup={async (skillId, group) => {
-                  const updated = await api.setSkillGroup(skillId, group);
-                  await refreshState();
-                  showToast(
-                    group
-                      ? `Added ${updated.name} to "${group}"`
-                      : `Removed ${updated.name} from folder`
-                  );
-                }}
-                onSetSkillGroupBulk={async (skillIds, group) => {
-                  for (const id of skillIds) {
-                    await api.setSkillGroup(id, group);
-                  }
-                  await refreshState();
-                  showToast(
-                    group
-                      ? `Grouped ${skillIds.length} skills into "${group}"`
-                      : `Removed ${skillIds.length} skills from folders`
-                  );
-                }}
-                onDropSkillOnProfile={async (skillIds, targetProfileId, copy) => {
+                onDeleteSkill={(skill) =>
+                  setActiveModal({ type: "deleteSkill", skill })
+                }
+                onSetSkillGroup={(skillId, group) =>
+                  runAction(
+                    () => api.setSkillGroup(skillId, group),
+                    (updated) =>
+                      showToast(
+                        group
+                          ? `Added ${updated.name} to "${group}"`
+                          : `Removed ${updated.name} from folder`
+                      )
+                  )
+                }
+                onSetSkillGroupBulk={(skillIds, group) =>
+                  runAction(
+                    () => api.setSkillsGroupBatch(skillIds, group),
+                    () =>
+                      showToast(
+                        group
+                          ? `Grouped ${skillIds.length} skills into "${group}"`
+                          : `Removed ${skillIds.length} skills from folders`
+                      )
+                  )
+                }
+                onDropSkillOnProfile={(skillIds, targetProfileId, copy) => {
                   const targetP = state.profiles.find(
                     (p) => p.id === targetProfileId
                   );
-                  for (const id of skillIds) {
-                    if (copy) await api.copySkill(id, targetProfileId);
-                    else await api.moveSkill(id, targetProfileId);
-                  }
-                  await refreshState();
-                  showToast(
-                    `${copy ? "Copied" : "Moved"} ${
-                      skillIds.length === 1 ? "1 skill" : `${skillIds.length} skills`
-                    } to ${targetP?.name ?? targetProfileId}`
+                  return runAction(
+                    () =>
+                      copy
+                        ? api.copySkillsBatch(skillIds, targetProfileId)
+                        : api.moveSkillsBatch(skillIds, targetProfileId),
+                    ([, report]) =>
+                      showToast(
+                        `${copy ? "Copied" : "Moved"} ${
+                          skillIds.length === 1
+                            ? "1 skill"
+                            : `${skillIds.length} skills`
+                        } to ${targetP?.name ?? targetProfileId}`,
+                        { timing: formatDurationMs(report.durationMs) }
+                      )
                   );
                 }}
-                onRenameSkillGroup={async (profileId, oldGroup, newGroup) => {
-                  await api.renameSkillGroup(profileId, oldGroup, newGroup);
-                  await refreshState();
-                  showToast(
-                    newGroup
-                      ? `Renamed folder "${oldGroup}" to "${newGroup}"`
-                      : `Ungrouped "${oldGroup}"`
-                  );
-                }}
-                onToggleSkillGroup={async (profileId, group, enabled) => {
-                  const report = await api.toggleSkillGroup(
-                    profileId,
-                    group,
-                    enabled
-                  );
-                  await refreshState();
-                  showToast(
-                    enabled
-                      ? `Enabled folder "${group}"`
-                      : `Paused folder "${group}"`,
-                    { timing: formatDurationMs(report.durationMs) }
-                  );
-                }}
+                onRenameSkillGroup={(profileId, oldGroup, newGroup) =>
+                  runAction(
+                    () => api.renameSkillGroup(profileId, oldGroup, newGroup),
+                    () =>
+                      showToast(
+                        newGroup
+                          ? `Renamed folder "${oldGroup}" to "${newGroup}"`
+                          : `Ungrouped "${oldGroup}"`
+                      )
+                  )
+                }
+                onToggleSkillGroup={(profileId, group, enabled) =>
+                  runAction(
+                    () => api.toggleSkillGroup(profileId, group, enabled),
+                    (report) =>
+                      showToast(
+                        enabled
+                          ? `Enabled folder "${group}"`
+                          : `Paused folder "${group}"`,
+                        { timing: formatDurationMs(report.durationMs) }
+                      )
+                  )
+                }
                 onActivateProfile={handleActivateGlobalProfile}
                 onSwitchHarnessProfile={handleSwitchHarnessProfile}
-                onToggleHarness={async (harnessId, enabled) => {
-                  try {
-                    const report = await api.toggleHarness(harnessId, enabled);
-                    await refreshState();
-                    showToast(
-                      enabled ? "Harness enabled" : "Harness paused",
-                      { timing: formatDurationMs(report.durationMs) }
-                    );
-                  } catch (err) {
-                    showToast(`Failed: ${err}`, { kind: "error" });
-                  }
-                }}
-                onOpenInstall={() => setInstallOpen(true)}
+                onToggleHarness={(harnessId, enabled) =>
+                  runAction(
+                    () => api.toggleHarness(harnessId, enabled),
+                    (report) =>
+                      showToast(
+                        enabled ? "Harness enabled" : "Harness paused",
+                        { timing: formatDurationMs(report.durationMs) }
+                      )
+                  )
+                }
+                onOpenInstall={() => setActiveModal({ type: "install" })}
                 onClearSearch={() => setSearchQuery("")}
               />
             )}
@@ -699,9 +647,7 @@ export const App: React.FC = () => {
                   setSelectedSkillId(id);
                   setInspectorTab("updates");
                   setInspectorOpen(true);
-                  if (!updateResults[id]) {
-                    handleCheckSkillUpdate(id);
-                  }
+                  if (!updateResults[id]) void handleCheckSkillUpdate(id);
                 }}
               />
             )}
@@ -711,24 +657,25 @@ export const App: React.FC = () => {
                 profiles={state.profiles}
                 discovered={discovered}
                 onRefresh={refreshDiscovered}
-                onImport={async (item, profileId) => {
-                  try {
-                    const [skill, report] = await api.importDiscovered(
-                      item.path,
-                      item.slug,
-                      profileId,
-                      { type: "global" },
-                      true
-                    );
-                    await refreshState();
-                    await refreshDiscovered();
-                    showToast(`Imported ${skill.name}`, {
-                      timing: formatDurationMs(report.durationMs),
-                    });
-                  } catch (err) {
-                    showToast(`Import failed: ${err}`, { kind: "error" });
-                  }
-                }}
+                onImport={(item, profileId) =>
+                  runAction(
+                    () =>
+                      api.importDiscovered(
+                        item.path,
+                        item.slug,
+                        profileId,
+                        { type: "global" },
+                        true
+                      ),
+                    async ([skill, report]) => {
+                      await refreshDiscovered();
+                      showToast(`Imported ${skill.name}`, {
+                        timing: formatDurationMs(report.durationMs),
+                      });
+                    },
+                    "Import failed"
+                  )
+                }
               />
             )}
 
@@ -743,47 +690,54 @@ export const App: React.FC = () => {
                 singleClickActivate={singleClickActivate}
                 onChangeTheme={setTheme}
                 onChangeSingleClick={setSingleClickActivate}
-                onToggleHarness={async (harnessId, enabled) => {
-                  const report = await api.toggleHarness(harnessId, enabled);
-                  await refreshState();
-                  showToast(enabled ? "Harness enabled" : "Harness paused", {
-                    timing: formatDurationMs(report.durationMs),
-                  });
-                }}
-                onRemoveCustomHarness={async (harnessId) => {
-                  await api.removeCustomHarness(harnessId);
-                  await refreshState();
-                  showToast("Removed custom harness");
-                }}
-                onSyncNow={async () => {
-                  const report = await api.syncNow();
-                  await refreshState();
-                  showToast(
-                    `Synced ${report.harnessesSynced} harnesses · ${report.activeSkillsCount} active`,
-                    { timing: formatDurationMs(report.durationMs) }
-                  );
-                }}
-                onSaveSnapshot={async (name) => {
-                  try {
-                    const snap = await api.saveSetupSnapshot(name);
-                    await refreshState();
-                    showToast(`Saved setup "${snap.name}"`);
-                  } catch (err) {
-                    showToast(`Could not save setup: ${err}`, { kind: "error" });
-                  }
-                }}
-                onRequestRestoreSnapshot={(snap) => setRestoreSnapshotTarget(snap)}
-                onDeleteSnapshot={async (snap) => {
-                  try {
-                    await api.deleteSetupSnapshot(snap.id);
-                    await refreshState();
-                    showToast(`Deleted saved setup "${snap.name}"`);
-                  } catch (err) {
-                    showToast(`Failed: ${err}`, { kind: "error" });
-                  }
-                }}
-                onRequestStartFromScratch={() => setConfirmScratchOpen(true)}
-                onRequestRestoreInitial={() => setConfirmRestoreOpen(true)}
+                onToggleHarness={(harnessId, enabled) =>
+                  runAction(
+                    () => api.toggleHarness(harnessId, enabled),
+                    (report) =>
+                      showToast(
+                        enabled ? "Harness enabled" : "Harness paused",
+                        { timing: formatDurationMs(report.durationMs) }
+                      )
+                  )
+                }
+                onRemoveCustomHarness={(harnessId) =>
+                  runAction(
+                    () => api.removeCustomHarness(harnessId),
+                    () => showToast("Removed custom harness")
+                  )
+                }
+                onSyncNow={() =>
+                  runAction(
+                    () => api.syncNow(),
+                    (report) =>
+                      showToast(
+                        `Synced ${report.harnessesSynced} harnesses · ${report.activeSkillsCount} active`,
+                        { timing: formatDurationMs(report.durationMs) }
+                      )
+                  )
+                }
+                onSaveSnapshot={(name) =>
+                  runAction(
+                    () => api.saveSetupSnapshot(name),
+                    (snap) => showToast(`Saved setup "${snap.name}"`),
+                    "Could not save setup"
+                  )
+                }
+                onRequestRestoreSnapshot={(snapshot) =>
+                  setActiveModal({ type: "restoreSnapshot", snapshot })
+                }
+                onDeleteSnapshot={(snap) =>
+                  runAction(
+                    () => api.deleteSetupSnapshot(snap.id),
+                    () => showToast(`Deleted saved setup "${snap.name}"`)
+                  )
+                }
+                onRequestStartFromScratch={() =>
+                  setActiveModal({ type: "confirmScratch" })
+                }
+                onRequestRestoreInitial={() =>
+                  setActiveModal({ type: "confirmRestoreInitial" })
+                }
               />
             )}
           </main>
@@ -803,16 +757,24 @@ export const App: React.FC = () => {
               applyingUpdate={applyingUpdate}
               onChangeTab={setInspectorTab}
               onToggleExpand={() => setInspectorExpanded((v) => !v)}
-              onMoveCopy={(skill, mode) => setMoveCopyTarget({ skill, mode })}
-              onDelete={(skill) => setDeleteSkillTarget(skill)}
-              onToggleSkillEnabled={async (skill, enabled) => {
-                const [, report] = await api.toggleSkill(skill.id, enabled);
-                await refreshState();
-                showToast(
-                  enabled ? `Enabled ${skill.name}` : `Disabled ${skill.name}`,
-                  { timing: formatDurationMs(report.durationMs) }
-                );
-              }}
+              onMoveCopy={(skill, mode) =>
+                setActiveModal({ type: "moveCopy", skill, mode })
+              }
+              onDelete={(skill) =>
+                setActiveModal({ type: "deleteSkill", skill })
+              }
+              onToggleSkillEnabled={(skill, enabled) =>
+                runAction(
+                  () => api.toggleSkill(skill.id, enabled),
+                  ([, report]) =>
+                    showToast(
+                      enabled
+                        ? `Enabled ${skill.name}`
+                        : `Disabled ${skill.name}`,
+                      { timing: formatDurationMs(report.durationMs) }
+                    )
+                )
+              }
               onCheckUpdate={handleCheckSkillUpdate}
               onApplyUpdate={handleApplyUpdate}
               onSaveCopyAndUpdate={handleSaveCopyAndUpdate}
@@ -824,347 +786,29 @@ export const App: React.FC = () => {
           )}
         </div>
 
-        {/* Toast */}
-        {toast && (
-          <div className="toast-container" aria-live="polite">
-            <div className="toast">
-              {toast.kind === "success" && (
-                <CheckCircle2
-                  size={15}
-                  strokeWidth={1.9}
-                  style={{ color: "var(--green-text)", flexShrink: 0 }}
-                />
-              )}
-              {toast.kind === "warn" && (
-                <AlertTriangle
-                  size={15}
-                  strokeWidth={1.9}
-                  style={{ color: "var(--amber-text)", flexShrink: 0 }}
-                />
-              )}
-              {toast.kind === "error" && (
-                <XOctagon
-                  size={15}
-                  strokeWidth={1.9}
-                  style={{ color: "var(--red-text)", flexShrink: 0 }}
-                />
-              )}
-              <span>{toast.message}</span>
-              {toast.timing && (
-                <span className="toast-timing">· {toast.timing}</span>
-              )}
-              {toast.actionLabel && toast.onAction && (
-                <>
-                  <span className="toast-divider" />
-                  <button
-                    type="button"
-                    className="toast-action"
-                    onClick={() => {
-                      toast.onAction?.();
-                      setToast(null);
-                    }}
-                  >
-                    {toast.actionLabel}
-                  </button>
-                </>
-              )}
-              {toast.kind === "error" && (
-                <button
-                  type="button"
-                  className="toast-action"
-                  onClick={() => setToast(null)}
-                >
-                  Dismiss
-                </button>
-              )}
-            </div>
-          </div>
-        )}
+        <Toast toast={toast} onDismiss={dismissToast} />
       </div>
 
-      {/* Popovers & Sheets */}
-      {quickSwitcherOpen && (
-        <QuickSwitcher
-          state={state}
-          platform={platform}
-          defaultScope={
-            activeView.type === "harness" ? activeView.harnessId : "global"
-          }
-          onClose={() => setQuickSwitcherOpen(false)}
-          onSwitchGlobal={handleActivateGlobalProfile}
-          onSwitchHarness={handleSwitchHarnessProfile}
-        />
-      )}
-
-      {installOpen && (
-        <InstallSheet
-          state={state}
-          defaultProfileId={defaultInstallProfileId}
-          defaultHarnessId={
-            activeView.type === "harness" ? activeView.harnessId : null
-          }
-          onClose={() => setInstallOpen(false)}
-          onInstalled={async (count, profileId) => {
-            await refreshState();
-            const pName =
-              state.profiles.find((p) => p.id === profileId)?.name ?? profileId;
-            setActiveView({ type: "profile", profileId });
-            showToast(
-              `Installed ${count} ${count === 1 ? "skill" : "skills"} into ${pName}`
-            );
-          }}
-        />
-      )}
-
-      {addHarnessOpen && (
-        <AddHarnessSheet
-          onClose={() => setAddHarnessOpen(false)}
-          onAdd={async (name, skillsDir) => {
-            const [h, report] = await api.addCustomHarness(name, skillsDir);
-            await refreshState();
-            setActiveView({ type: "harness", harnessId: h.id });
-            showToast(`Added harness ${h.name}`, {
-              timing: formatDurationMs(report.durationMs),
-            });
-          }}
-        />
-      )}
-
-      {moveCopyTarget && (
-        <MoveCopyModal
-          state={state}
-          skill={moveCopyTarget.skill}
-          initialMode={moveCopyTarget.mode}
-          onClose={() => setMoveCopyTarget(null)}
-          onCommit={async (mode, targetProfileId, targetScope: SkillScope) => {
-            const targetName =
-              state.profiles.find((p) => p.id === targetProfileId)?.name ??
-              targetProfileId;
-            if (mode === "move") {
-              const [, report] = await api.moveSkill(
-                moveCopyTarget.skill.id,
-                targetProfileId,
-                targetScope
-              );
-              await refreshState();
-              showToast(
-                `Moved ${moveCopyTarget.skill.name} to ${targetName}`,
-                { timing: formatDurationMs(report.durationMs) }
-              );
-            } else {
-              const [, report] = await api.copySkill(
-                moveCopyTarget.skill.id,
-                targetProfileId,
-                targetScope
-              );
-              await refreshState();
-              showToast(
-                `Copied ${moveCopyTarget.skill.name} to ${targetName}`,
-                { timing: formatDurationMs(report.durationMs) }
-              );
-            }
-          }}
-        />
-      )}
-
-      {deleteSkillTarget && (() => {
-        const targetProfile = state.profiles.find(
-          (p) => p.id === deleteSkillTarget.profileId
-        );
-        const profileName = targetProfile?.name ?? deleteSkillTarget.profileId;
-
-        if (activeView.type === "harness" && currentHarness) {
-          return (
-            <DeleteHarnessSkillAlert
-              skillName={deleteSkillTarget.name}
-              harnessName={currentHarness.name}
-              profileName={profileName}
-              onCancel={() => setDeleteSkillTarget(null)}
-              onRemoveFromHarness={async () => {
-                const [, report] = await api.removeSkillFromHarness(
-                  deleteSkillTarget.id,
-                  currentHarness.id
-                );
-                if (selectedSkillId === deleteSkillTarget.id) {
-                  setSelectedSkillId(null);
-                }
-                await refreshState();
-                showToast(
-                  `Removed ${deleteSkillTarget.name} from ${currentHarness.name}`,
-                  { timing: formatDurationMs(report.durationMs) }
-                );
-              }}
-              onDeleteFromProfile={async () => {
-                const report = await api.deleteSkill(deleteSkillTarget.id);
-                if (selectedSkillId === deleteSkillTarget.id) {
-                  setSelectedSkillId(null);
-                }
-                await refreshState();
-                showToast(`Deleted ${deleteSkillTarget.name} from ${profileName}`, {
-                  timing: formatDurationMs(report.durationMs),
-                });
-              }}
-            />
-          );
-        }
-
-        const originItem =
-          deleteSkillTarget.origin.type === "local"
-            ? {
-                icon: "safe" as const,
-                label: "Original folder untouched",
-                text: deleteSkillTarget.origin.sourcePath,
-              }
-            : deleteSkillTarget.origin.type === "git"
-            ? {
-                icon: "safe" as const,
-                label: "Origin untouched",
-                text: `Reinstall anytime from ${deleteSkillTarget.origin.displayRepo}.`,
-              }
-            : deleteSkillTarget.origin.type === "url"
-            ? {
-                icon: "safe" as const,
-                label: "Source URL untouched",
-                text: "You can reinstall this skill from its URL anytime.",
-              }
-            : {
-                icon: "vault" as const,
-                label: "Custom skill",
-                text: "Created locally in ez skills and cannot be reinstalled.",
-              };
-
-        return (
-          <DeleteAlert
-            title={`Delete "${deleteSkillTarget.name}"?`}
-            body={`Removes this skill from "${profileName}" and deletes ez skills' local copy.`}
-            details={[
-              {
-                icon: "unlink",
-                label: "Profile & harnesses",
-                text: `Removed from "${profileName}" and unlinked from active harnesses.`,
-              },
-              {
-                icon: "vault",
-                label: "ez skills vault",
-                text: "Permanently deletes ~/.ez-skills/vault files and local edits.",
-              },
-              originItem,
-            ]}
-            confirmLabel="Delete Skill"
-            onCancel={() => setDeleteSkillTarget(null)}
-            onConfirm={async () => {
-              const report = await api.deleteSkill(deleteSkillTarget.id);
-              if (selectedSkillId === deleteSkillTarget.id) {
-                setSelectedSkillId(null);
-              }
-              await refreshState();
-              showToast(`Deleted ${deleteSkillTarget.name}`, {
-                timing: formatDurationMs(report.durationMs),
-              });
-            }}
-          />
-        );
-      })()}
-
-      {deleteProfileTarget && (
-        <DeleteAlert
-          title={`Delete profile "${deleteProfileTarget.name}"?`}
-          body={`All skills inside "${deleteProfileTarget.name}" will be removed and unlinked.`}
-          details={[
-            {
-              icon: "vault",
-              label: "Profile & vault copies",
-              text: "Deletes stored vault files for skills in this profile.",
-            },
-            {
-              icon: "safe",
-              label: "Other profiles untouched",
-              text: "Other profiles and external folders on disk are not affected.",
-            },
-          ]}
-          confirmLabel="Delete Profile"
-          onCancel={() => setDeleteProfileTarget(null)}
-          onConfirm={async () => {
-            const report = await api.deleteProfile(deleteProfileTarget.id);
-            const next = await refreshState();
-            setActiveView({
-              type: "profile",
-              profileId: next.activeGlobalProfileId,
-            });
-            showToast(`Deleted profile ${deleteProfileTarget.name}`, {
-              timing: formatDurationMs(report.durationMs),
-            });
-          }}
-        />
-      )}
-
-      {confirmScratchOpen && (
-        <DeleteAlert
-          title="Start from scratch?"
-          body={
-            initialBackup
-              ? "All current skills and discovered skills in your harnesses will be cleared to 0. Your original initial snapshot remains safely stored and can be restored anytime."
-              : `Your current ${state.skills.length} managed skills and ${discovered.length} discovered harness skills will be safely backed up to ~/.ez-skills/backups/initial before clearing everything to 0 skills. You can restore your initial state at any time.`
-          }
-          confirmLabel="Start from Scratch"
-          onCancel={() => setConfirmScratchOpen(false)}
-          onConfirm={async () => {
-            const [, report] = await api.startFromScratch();
-            setSelectedSkillId(null);
-            setUpdateResults({});
-            await refreshState();
-            await refreshDiscovered();
-            showToast("Started from scratch · 0 skills active", {
-              timing: formatDurationMs(report.durationMs),
-            });
-          }}
-        />
-      )}
-
-      {confirmRestoreOpen && initialBackup && (
-        <DeleteAlert
-          title="Restore initial state?"
-          body={`Restores your initial snapshot (${initialBackup.profilesCount} profiles, ${initialBackup.managedSkillsCount} managed, ${initialBackup.discoveredSkillsCount} discovered skills).`}
-          confirmLabel="Restore Initial State"
-          onCancel={() => setConfirmRestoreOpen(false)}
-          onConfirm={async () => {
-            const report = await api.restoreInitialState();
-            setSelectedSkillId(null);
-            setUpdateResults({});
-            await refreshState();
-            await refreshDiscovered();
-            showToast("Restored initial state", {
-              timing: formatDurationMs(report.durationMs),
-            });
-          }}
-        />
-      )}
-
-      {restoreSnapshotTarget && (
-        <DeleteAlert
-          title={`Restore "${restoreSnapshotTarget.name}"?`}
-          body={`Replaces your current setup with "${restoreSnapshotTarget.name}" (${restoreSnapshotTarget.profilesCount} profiles, ${restoreSnapshotTarget.managedSkillsCount} managed skills) and re-syncs all harnesses.`}
-          details={[
-            {
-              icon: "safe",
-              label: "Snapshot preserved",
-              text: "This saved setup stays in Settings so you can return to it again later.",
-            },
-          ]}
-          confirmLabel="Restore Setup"
-          onCancel={() => setRestoreSnapshotTarget(null)}
-          onConfirm={async () => {
-            const report = await api.restoreSetupSnapshot(restoreSnapshotTarget.id);
-            setSelectedSkillId(null);
-            setUpdateResults({});
-            await refreshState();
-            await refreshDiscovered();
-            showToast(`Restored "${restoreSnapshotTarget.name}"`, {
-              timing: formatDurationMs(report.durationMs),
-            });
-          }}
-        />
-      )}
+      <AppModals
+        modal={activeModal}
+        state={state}
+        platform={platform}
+        activeView={activeView}
+        currentHarness={currentHarness}
+        defaultInstallProfileId={defaultInstallProfileId}
+        selectedSkillId={selectedSkillId}
+        initialBackup={initialBackup}
+        discoveredCount={discovered.length}
+        onClose={() => setActiveModal(null)}
+        onSelectView={setActiveView}
+        onClearSelectedSkill={() => setSelectedSkillId(null)}
+        onClearUpdateResults={() => setUpdateResults({})}
+        onActivateGlobalProfile={handleActivateGlobalProfile}
+        onSwitchHarnessProfile={handleSwitchHarnessProfile}
+        refreshState={refreshState}
+        refreshDiscovered={refreshDiscovered}
+        showToast={showToast}
+      />
     </div>
   );
 };

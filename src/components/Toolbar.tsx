@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import type { AppState } from "../types";
 import type { ActiveView } from "./Sidebar";
-import { modKey } from "../utils";
+import { getEffectiveProfileId, modKey } from "../utils";
 
 interface ToolbarProps {
   state: AppState;
@@ -58,9 +58,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
 
   if (activeView.type === "harness") {
     const harness = state.harnesses.find((h) => h.id === activeView.harnessId);
-    const effPid =
-      state.harnessProfileOverrides[activeView.harnessId] ??
-      state.activeGlobalProfileId;
+    const effPid = getEffectiveProfileId(state, activeView.harnessId);
     const effProfile = state.profiles.find((p) => p.id === effPid);
     pillLeading = harness?.name ?? "Harness";
     pillProfileName = effProfile?.name ?? "Default";
@@ -82,7 +80,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
         <button
           type="button"
           className="icon-btn"
-          title={`Show Sidebar (⌃${mod}S)`}
+          title={`Show Sidebar (${mod}⇧S)`}
           onClick={onToggleSidebar}
         >
           <PanelLeft size={16} strokeWidth={1.6} />

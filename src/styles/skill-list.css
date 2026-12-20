@@ -1,0 +1,395 @@
+/* ---------- List Header ---------- */
+.list-header {
+  min-height: 44px;
+  padding: 8px 20px 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.list-header-left {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.list-title {
+  font: var(--text-title-3);
+  color: var(--label-primary);
+  margin: 0;
+}
+
+.list-subtitle {
+  font: var(--text-callout);
+  color: var(--label-secondary);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.list-header-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.list-stats {
+  font: var(--text-callout);
+  color: var(--label-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Skill Rows ---------- */
+.skill-list {
+  padding: 4px 12px 32px;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---------- Skill Grouping Folders ---------- */
+.folder-block {
+  margin-bottom: 6px;
+}
+
+.folder-header {
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--radius-md);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--label-primary);
+  font: var(--text-headline);
+  transition: background var(--dur-instant) var(--ease-standard);
+}
+
+.folder-header:hover {
+  background: var(--bg-hover);
+}
+
+.folder-header.drop-target {
+  background: var(--accent-tint-strong);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.folder-header-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity var(--dur-instant) var(--ease-standard);
+}
+
+.folder-header:hover .folder-header-actions,
+.folder-header:focus-within .folder-header-actions {
+  opacity: 1;
+}
+
+.folder-children {
+  padding-left: 18px;
+  position: relative;
+}
+
+.folder-children::before {
+  content: "";
+  position: absolute;
+  left: 17px;
+  top: 2px;
+  bottom: 8px;
+  width: var(--hairline-w);
+  background: var(--separator);
+}
+
+.folder-block.drop-target {
+  border-radius: var(--radius-md);
+  background: var(--accent-tint);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.ungrouped-zone {
+  min-height: 80px;
+  flex: 1;
+  border-radius: var(--radius-md);
+  transition: background var(--dur-instant) var(--ease-standard),
+              box-shadow var(--dur-instant) var(--ease-standard);
+}
+
+.ungrouped-zone.drop-target {
+  background: var(--accent-tint);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.drag-ghost {
+  position: fixed;
+  pointer-events: none;
+  z-index: 999;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated);
+  color: var(--label-primary);
+  font: var(--text-headline);
+  box-shadow: var(--shadow-popover);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+body.is-dragging-skill {
+  cursor: grabbing !important;
+}
+
+body.is-dragging-skill * {
+  cursor: grabbing !important;
+}
+
+.multi-select-bar {
+  margin: 0 12px 8px;
+  padding: 5px 8px 5px 10px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-inspector);
+  box-shadow: inset 0 0 0 var(--hairline-w) var(--separator-strong),
+              0 1px 3px rgba(0, 0, 0, 0.06);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  animation: fadeIn var(--dur-fast) var(--ease-decelerate);
+}
+
+.multi-select-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.multi-select-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: var(--text-callout);
+  font-weight: 500;
+  color: var(--label-secondary);
+  white-space: nowrap;
+}
+
+.multi-select-divider {
+  width: var(--hairline-w);
+  height: 16px;
+  background: var(--separator-strong);
+  flex-shrink: 0;
+}
+
+.multi-select-capsule {
+  height: 26px;
+  padding: 2px 2px 2px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-control-sunken);
+  box-shadow: inset 0 0 0 var(--hairline-w) var(--separator);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: background var(--dur-instant) var(--ease-standard),
+              box-shadow var(--dur-instant) var(--ease-standard);
+}
+
+.multi-select-capsule:focus-within {
+  background: var(--bg-control);
+  box-shadow: inset 0 0 0 1px var(--accent), 0 0 0 3px var(--focus-ring);
+}
+
+.multi-select-capsule-icon {
+  color: var(--label-tertiary);
+  flex-shrink: 0;
+}
+
+.multi-select-capsule:focus-within .multi-select-capsule-icon {
+  color: var(--accent);
+}
+
+.multi-select-capsule-input {
+  width: 132px;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--label-primary);
+  font: var(--text-callout);
+  outline: none;
+}
+
+.multi-select-capsule-input::placeholder {
+  color: var(--label-tertiary);
+}
+
+.multi-select-capsule-btn {
+  height: 22px;
+  padding: 0 8px;
+  border: none;
+  border-radius: calc(var(--radius-sm) - 2px);
+  background: transparent;
+  color: var(--label-tertiary);
+  font: var(--text-subheadline);
+  font-weight: 600;
+  transition: background var(--dur-instant) var(--ease-standard),
+              color var(--dur-instant) var(--ease-standard);
+}
+
+.multi-select-capsule-btn.ready {
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.multi-select-capsule-btn.ready:hover {
+  background: var(--accent-hover);
+}
+
+.multi-select-capsule-btn:disabled {
+  pointer-events: none;
+}
+
+.skill-row {
+  height: var(--row-height);
+  padding: 0 12px 0 10px;
+  border-radius: var(--radius-md);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  position: relative;
+  transition: background var(--dur-instant) var(--ease-standard);
+}
+
+.skill-row::after {
+  content: "";
+  position: absolute;
+  left: 42px;
+  right: 12px;
+  bottom: 0;
+  height: var(--hairline-w);
+  background: var(--separator);
+  pointer-events: none;
+}
+
+.skill-row:last-child::after,
+.skill-row:hover::after,
+.skill-row.selected::after,
+.skill-row:has(+ .skill-row:hover)::after,
+.skill-row:has(+ .skill-row.selected)::after {
+  opacity: 0;
+}
+
+.skill-row:hover {
+  background: var(--bg-hover);
+}
+
+.skill-row.selected {
+  background: var(--bg-selected-focus);
+}
+
+[data-window-active="false"] .skill-row.selected {
+  background: var(--bg-selected);
+}
+
+.skill-row.disabled {
+  opacity: 0.5;
+}
+
+.skill-row-icon {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  color: var(--label-tertiary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.skill-row.selected .skill-row-icon {
+  color: var(--accent);
+}
+
+.skill-row-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.skill-row-line1 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.skill-row-name {
+  font: var(--text-headline);
+  color: var(--label-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.skill-row-desc {
+  font: var(--text-callout);
+  color: var(--label-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.modified-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--amber);
+  flex-shrink: 0;
+}
+
+.skill-row-right {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-shrink: 0;
+  min-width: 112px;
+}
+
+.skill-row-meta {
+  font: var(--text-subheadline);
+  color: var(--label-tertiary);
+  white-space: nowrap;
+  transition: opacity var(--dur-instant) var(--ease-standard);
+}
+
+.skill-row-actions {
+  position: absolute;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-instant) var(--ease-standard);
+}
+
+.skill-row:hover .skill-row-meta,
+.skill-row.selected .skill-row-meta,
+.skill-row:focus-within .skill-row-meta {
+  opacity: 0;
+}
+
+.skill-row:hover .skill-row-actions,
+.skill-row.selected .skill-row-actions,
+.skill-row:focus-within .skill-row-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+

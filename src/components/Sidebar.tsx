@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import {
   Plus,
   RefreshCw,
@@ -8,7 +8,12 @@ import {
   Trash2,
 } from "lucide-react";
 import type { AppState, Harness, Profile } from "../types";
-import { modKey, scopeMatchesHarness } from "../utils";
+import {
+  getEffectiveProfileId,
+  getVisibleHarnesses,
+  modKey,
+  scopeMatchesHarness,
+} from "../utils";
 import { HarnessIcon } from "./HarnessIcon";
 
 export type ActiveView =
@@ -29,7 +34,6 @@ interface SidebarProps {
   onCreateProfile: (name: string) => Promise<void>;
   onDeleteProfile: (profile: Profile) => void;
   onOpenAddHarness: () => void;
-  onDropSkillOnProfile: (skillId: string, targetProfileId: string, copy: boolean) => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -43,11 +47,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCreateProfile,
   onDeleteProfile,
   onOpenAddHarness,
-  onDropSkillOnProfile,
 }) => {
   const [creatingProfile, setCreatingProfile] = useState(false);
   const [newProfileName, setNewProfileName] = useState("");
-  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+  const commitGuardRef = useRef(false);
 
   const updatesCount = state.skills.filter((s) => s.updateAvailable).length;
   const mod = modKey(platform);
@@ -65,8 +68,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const countLiveSkillsInHarness = (harness: Harness) => {
     if (!harness.enabled) return 0;
-    const effectivePid =
-      state.harnessProfileOverrides[harness.id] ?? state.activeGlobalProfileId;
+    const effectivePid = getEffectiveProfileId(state, harness.id);
     return state.skills.filter(
       (s) =>
         s.enabled &&
@@ -76,6 +78,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   const handleCommitNewProfile = async () => {
+    if (commitGuardRef.current) return;
+    commitGuardRef.current = true;
     const trimmed = newProfileName.trim();
     setCreatingProfile(false);
     setNewProfileName("");
@@ -83,10 +87,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     await onCreateProfile(trimmed);
   };
 
-  // Show installed or custom harnesses first; collapse undetected ones unless enabled
-  const visibleHarnesses = state.harnesses.filter(
-    (h) => h.installed || h.enabled || h.custom
-  );
+  const visibleHarnesses = getVisibleHarnesses(state.harnesses);
 
   return (
     <aside className="sidebar" role="navigation" aria-label="Sidebar">
@@ -107,7 +108,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
               type="button"
               className="sidebar-section-add"
               title="New Profile (⇧⌘N)"
-              onClick={() => setCreatingProfile(true)}
+              onClick={() => {
+                commitGuardRef.current = false;
+                setCreatingProfile(true);
+              }}
             >
               <Plus size={13} strokeWidth={1.8} />
             </button>
@@ -126,9 +130,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 role="button"
                 tabIndex={0}
                 data-drop-profile={profile.id}
-                className={`sidebar-item ${selected ? "selected" : ""} ${
-                  dropTargetId === profile.id ? "drop-target" : ""
-                }`}
+                className={`sidebar-item ${selected ? "selected" : ""}`}
                 onClick={() => {
                   onSelectView({ type: "profile", profileId: profile.id });
                   if (singleClickActivate && dot !== "active-global") {
@@ -139,24 +141,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     onSelectView({ type: "profile", profileId: profile.id });
-                  }
-                }}
-                onDragOver={(e) => {
-                  if (e.dataTransfer.types.includes("text/ez-skill-id")) {
-                    e.preventDefault();
-                    e.dataTransfer.dropEffect = e.altKey ? "copy" : "move";
-                    setDropTargetId(profile.id);
-                  }
-                }}
-                onDragLeave={() => {
-                  if (dropTargetId === profile.id) setDropTargetId(null);
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setDropTargetId(null);
-                  const skillId = e.dataTransfer.getData("text/ez-skill-id");
-                  if (skillId) {
-                    onDropSkillOnProfile(skillId, profile.id, e.altKey);
                   }
                 }}
                 aria-label={`${profile.name}, ${
@@ -220,8 +204,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 onChange={(e) => setNewProfileName(e.target.value)}
                 onBlur={handleCommitNewProfile}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") handleCommitNewProfile();
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void handleCommitNewProfile();
+                  }
                   if (e.key === "Escape") {
+                    commitGuardRef.current = true;
                     setCreatingProfile(false);
                     setNewProfileName("");
                   }
@@ -232,7 +220,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               type="button"
               className="sidebar-add-btn"
-              onClick={() => setCreatingProfile(true)}
+              onClick={() => {
+                commitGuardRef.current = false;
+                setCreatingProfile(true);
+              }}
             >
               <span className="sidebar-glyph">
                 <Plus size={14} strokeWidth={1.6} />
