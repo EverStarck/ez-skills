@@ -12,6 +12,19 @@ Switch skill profiles across **Claude Code, Codex, Cursor, OpenCode, Antigravity
 
 ---
 
+## Download & Install
+
+Grab the latest installer for **macOS** (Apple Silicon / Intel `.dmg`) or **Linux** (`.AppImage`, `.deb`, `.rpm`) from [GitHub Releases](https://github.com/EverStarck/ez-skills/releases/latest).
+
+> **macOS note:** Because the app is not notarized with an Apple Developer ID yet, macOS Gatekeeper may warn on first launch. After dragging **ez skills.app** into `/Applications`, run once:
+> ```bash
+> xattr -cr "/Applications/ez skills.app"
+> ```
+
+Future updates are delivered automatically inside the app (via the **Update** pill next to **Settings**).
+
+---
+
 ## Features
 
 - **Instant Profile Switching (`<2ms`)** — Skills live in `~/.ez-skills/vault/` and are atomically symlinked into each enabled harness's skills directory. Switch globally (`⌘1`–`⌘9` or `⌘K`) or set per-harness profile overrides.

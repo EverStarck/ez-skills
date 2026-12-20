@@ -50,9 +50,9 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDZGN0VFMkVERkExNjUwQzQKUldURVVCYjY3ZUorYnp4TXJaUlJ3aE8xM0U0dE9kRGxTYUtQVnUwcENtenZtbzhjc2hWRkYyVWYK",
       "endpoints": [
-        "https://github.com/OWNER/ez-skills/releases/latest/download/latest.json"
+        "https://github.com/EverStarck/ez-skills/releases/latest/download/latest.json"
       ]
     }
   }
