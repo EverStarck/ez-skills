@@ -1,4 +1,4 @@
-use ez_skills_core::models::{InstallGitBatchRequest, InstallSkillRequest, InstallSource, SkillScope};
+use ez_skills_core::models::SkillScope;
 use ez_skills_core::SkillManager;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -61,7 +61,6 @@ fn main() {
             }
         };
 
-        // Notifications have no id and expect no response
         let Some(id) = req.id else {
             continue;
         };
@@ -93,13 +92,15 @@ fn write_json(out: &mut impl Write, val: &impl Serialize) -> io::Result<()> {
     out.flush()
 }
 
+fn to_pretty_json(val: &impl Serialize) -> Result<String, String> {
+    serde_json::to_string_pretty(val).map_err(|e| e.to_string())
+}
+
 fn handle_request(method: &str, params: &Value) -> Result<Value, (i64, String)> {
     match method {
         "initialize" => Ok(json!({
             "protocolVersion": PROTOCOL_VERSION,
-            "capabilities": {
-                "tools": {}
-            },
+            "capabilities": { "tools": {} },
             "serverInfo": {
                 "name": "ez-skills",
                 "version": env!("CARGO_PKG_VERSION")
@@ -108,9 +109,7 @@ fn handle_request(method: &str, params: &Value) -> Result<Value, (i64, String)> 
 
         "ping" => Ok(json!({})),
 
-        "tools/list" => Ok(json!({
-            "tools": tool_definitions()
-        })),
+        "tools/list" => Ok(json!({ "tools": tool_definitions() })),
 
         "tools/call" => {
             let name = params
@@ -140,18 +139,12 @@ fn tool_definitions() -> Value {
         {
             "name": "list_profiles",
             "description": "List all ez skills profiles, which profile is active globally, and any per-harness profile overrides.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {}
-            }
+            "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "list_harnesses",
             "description": "List all detected and configured AI harnesses (Claude Code, Codex, Cursor, OpenCode, Antigravity, etc.) and their skills directories.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {}
-            }
+            "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "list_skills",
@@ -166,31 +159,25 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "install_skill",
-            "description": "Install an AI skill into ez skills from a GitHub/Git URL (supports owner/repo, tree/blob URLs including SKILL.md links), raw URL, or local folder path, and immediately symlink it into target harnesses.",
+            "description": "Install an AI skill into ez skills from a GitHub/Git URL (supports owner/repo, tree/blob URLs including SKILL.md links) or public HTTPS raw URL, and immediately symlink it into target harnesses.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "source": {
                         "type": "string",
-                        "description": "GitHub shorthand (owner/repo), GitHub URL (including /tree/... or /blob/.../SKILL.md), Git URL, raw URL, or local folder path"
+                        "description": "GitHub shorthand (owner/repo), GitHub URL (including /tree/... or /blob/.../SKILL.md), Git URL, or public HTTPS raw URL"
                     },
                     "profile": {
                         "type": "string",
-                        "description": "Target profile name or id (defaults to 'default' or active global profile)"
+                        "description": "Target profile name or id (defaults to active global profile)"
                     },
                     "harnesses": {
                         "type": "array",
                         "items": { "type": "string" },
                         "description": "Optional list of harness ids/names (e.g. ['claude-code', 'codex']). Omit or pass ['all'] for Global (all enabled harnesses)."
                     },
-                    "branch": {
-                        "type": "string",
-                        "description": "Optional git branch/tag"
-                    },
-                    "subpath": {
-                        "type": "string",
-                        "description": "Optional subpath inside git repo"
-                    }
+                    "branch": { "type": "string", "description": "Optional git branch/tag" },
+                    "subpath": { "type": "string", "description": "Optional subpath inside git repo" }
                 },
                 "required": ["source"]
             }
@@ -232,6 +219,7 @@ fn tool_definitions() -> Value {
                 "type": "object",
                 "properties": {
                     "skill": { "type": "string", "description": "Skill id, slug, or name" },
+                    "profile": { "type": "string", "description": "Optional profile name or id to disambiguate skills with the same slug" },
                     "harnessOnly": { "type": "string", "description": "Optional harness id/name to unlink from only, keeping the skill in the profile and other harnesses" }
                 },
                 "required": ["skill"]
@@ -243,7 +231,8 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "skill": { "type": "string", "description": "Optional skill id, slug, or name. Omit to check all skills." }
+                    "skill": { "type": "string", "description": "Optional skill id, slug, or name. Omit to check all skills." },
+                    "profile": { "type": "string", "description": "Optional profile name or id to disambiguate skills" }
                 }
             }
         },
@@ -253,7 +242,8 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "skill": { "type": "string", "description": "Skill id, slug, or name" }
+                    "skill": { "type": "string", "description": "Skill id, slug, or name" },
+                    "profile": { "type": "string", "description": "Optional profile name or id to disambiguate skills" }
                 },
                 "required": ["skill"]
             }
@@ -262,7 +252,6 @@ fn tool_definitions() -> Value {
 }
 
 fn dispatch_tool(name: &str, args: &Value) -> Result<String, String> {
-    // Load fresh state from disk on every tool call so MCP and desktop app stay 100% in sync!
     let mut mgr = SkillManager::new().map_err(|e| e.to_string())?;
 
     match name {
@@ -281,7 +270,7 @@ fn dispatch_tool(name: &str, args: &Value) -> Result<String, String> {
                     })
                 }).collect::<Vec<_>>()
             });
-            Ok(serde_json::to_string_pretty(&out).unwrap())
+            to_pretty_json(&out)
         }
 
         "list_harnesses" => {
@@ -306,33 +295,41 @@ fn dispatch_tool(name: &str, args: &Value) -> Result<String, String> {
                     })
                 })
                 .collect();
-            Ok(serde_json::to_string_pretty(&out).unwrap())
+            to_pretty_json(&out)
         }
 
         "list_skills" => {
             let snap = mgr.snapshot().map_err(|e| e.to_string())?;
-            let profile_filter = args.get("profile").and_then(|v| v.as_str());
-            let harness_filter = args.get("harness").and_then(|v| v.as_str());
-
-            let resolved_profile = profile_filter.and_then(|q| resolve_profile_id(&mgr, q));
-            let resolved_harness = harness_filter.and_then(|q| resolve_harness_id(&mgr, q));
+            let resolved_profile = match args.get("profile").and_then(|v| v.as_str()) {
+                Some(q) if !q.trim().is_empty() => Some(
+                    snap.state
+                        .resolve_profile_id(q)
+                        .ok_or_else(|| format!("Profile '{}' not found", q))?,
+                ),
+                _ => None,
+            };
+            let resolved_harness = match args.get("harness").and_then(|v| v.as_str()) {
+                Some(q) if !q.trim().is_empty() => Some(
+                    snap.state
+                        .resolve_harness_id(q)
+                        .ok_or_else(|| format!("Harness '{}' not found", q))?,
+                ),
+                _ => None,
+            };
 
             let skills: Vec<Value> = snap
                 .state
                 .skills
                 .iter()
                 .filter(|s| {
-                    if let Some(ref pid) = resolved_profile {
-                        if &s.profile_id != pid {
-                            return false;
-                        }
-                    }
-                    if let Some(ref hid) = resolved_harness {
-                        if !s.scope.matches_harness(hid) {
-                            return false;
-                        }
-                    }
-                    true
+                    resolved_profile
+                        .as_ref()
+                        .map(|pid| &s.profile_id == pid)
+                        .unwrap_or(true)
+                        && resolved_harness
+                            .as_ref()
+                            .map(|hid| s.scope.matches_harness(hid))
+                            .unwrap_or(true)
                 })
                 .map(|s| {
                     json!({
@@ -341,6 +338,7 @@ fn dispatch_tool(name: &str, args: &Value) -> Result<String, String> {
                         "name": s.name,
                         "description": s.description,
                         "profileId": s.profile_id,
+                        "group": s.group,
                         "scope": s.scope,
                         "enabled": s.enabled,
                         "origin": s.origin,
@@ -349,7 +347,7 @@ fn dispatch_tool(name: &str, args: &Value) -> Result<String, String> {
                     })
                 })
                 .collect();
-            Ok(serde_json::to_string_pretty(&skills).unwrap())
+            to_pretty_json(&skills)
         }
 
         "install_skill" => {
@@ -359,130 +357,33 @@ fn dispatch_tool(name: &str, args: &Value) -> Result<String, String> {
                 .ok_or("Missing 'source'")?
                 .trim();
             let profile_id = match args.get("profile").and_then(|v| v.as_str()) {
-                Some(p) if !p.trim().is_empty() => resolve_profile_id(&mgr, p)
+                Some(p) if !p.trim().is_empty() => mgr
+                    .state()
+                    .resolve_profile_id(p)
                     .ok_or_else(|| format!("Profile '{}' not found", p))?,
                 _ => mgr.state().active_global_profile_id.clone(),
             };
-
             let scope = parse_scope(&mgr, args.get("harnesses"))?;
-            let branch = args
-                .get("branch")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
-            let subpath = args
-                .get("subpath")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
+            let branch = args.get("branch").and_then(|v| v.as_str()).map(String::from);
+            let subpath = args.get("subpath").and_then(|v| v.as_str()).map(String::from);
 
-            if !std::path::Path::new(source_raw).exists()
-                && !source_raw.starts_with("https://raw.githubusercontent.com/")
-                && (source_raw.contains("github.com/") || source_raw.ends_with(".git") || !source_raw.starts_with("http"))
-            {
-                // Inspect git source first so multi-skill folders (like .../thermos/skills) install all nested skills in 1 clone!
-                let inspected = mgr
-                    .inspect_git_source(source_raw, branch.as_deref())
-                    .map_err(|e| e.to_string())?;
-
-                if !inspected.candidates.is_empty() {
-                    let existing_slugs: std::collections::HashSet<String> = mgr
-                        .state()
-                        .skills
-                        .iter()
-                        .filter(|s| s.profile_id == profile_id)
-                        .map(|s| s.slug.clone())
-                        .collect();
-
-                    let to_install: Vec<String> = inspected
-                        .candidates
-                        .iter()
-                        .filter(|c| !existing_slugs.contains(&c.slug))
-                        .map(|c| c.subpath.clone())
-                        .collect();
-                    let skipped: Vec<String> = inspected
-                        .candidates
-                        .iter()
-                        .filter(|c| existing_slugs.contains(&c.slug))
-                        .map(|c| c.slug.clone())
-                        .collect();
-
-                    if to_install.is_empty() {
-                        return Ok(serde_json::to_string_pretty(&json!({
-                            "installed": [],
-                            "skippedExisting": skipped,
-                            "message": "All discovered skills are already installed in this profile."
-                        }))
-                        .unwrap());
-                    }
-
-                    let (skills, report) = mgr
-                        .install_git_skills_batch(InstallGitBatchRequest {
-                            source: inspected.repo_url,
-                            branch: Some(inspected.branch),
-                            subpaths: to_install,
-                            profile_id,
-                            scope,
-                        })
-                        .map_err(|e| e.to_string())?;
-
-                    return Ok(serde_json::to_string_pretty(&json!({
-                        "installed": skills.iter().map(|s| json!({
-                            "id": s.id,
-                            "slug": s.slug,
-                            "name": s.name,
-                            "description": s.description,
-                            "profileId": s.profile_id,
-                            "scope": s.scope,
-                            "origin": s.origin,
-                        })).collect::<Vec<_>>(),
-                        "skippedExisting": skipped,
-                        "sync": report
-                    }))
-                    .unwrap());
-                }
-            }
-
-            let install_source = if std::path::Path::new(source_raw).exists() {
-                InstallSource::Local {
-                    path: source_raw.to_string(),
-                }
-            } else if source_raw.starts_with("https://raw.githubusercontent.com/")
-                || (source_raw.starts_with("http")
-                    && !source_raw.contains("github.com/")
-                    && !source_raw.ends_with(".git"))
-            {
-                InstallSource::Url {
-                    url: source_raw.to_string(),
-                    slug: None,
-                }
-            } else {
-                InstallSource::Git {
-                    source: source_raw.to_string(),
-                    branch,
-                    subpath,
-                }
-            };
-
-            let (skill, report) = mgr
-                .install_skill(InstallSkillRequest {
-                    source: install_source,
-                    profile_id,
-                    scope,
-                })
+            let (installed, skipped, report) = mgr
+                .resolve_and_install_source(source_raw, profile_id, scope, branch, subpath, false)
                 .map_err(|e| e.to_string())?;
 
-            Ok(serde_json::to_string_pretty(&json!({
-                "installed": {
-                    "id": skill.id,
-                    "slug": skill.slug,
-                    "name": skill.name,
-                    "description": skill.description,
-                    "profileId": skill.profile_id,
-                    "scope": skill.scope,
-                    "origin": skill.origin,
-                },
+            to_pretty_json(&json!({
+                "installed": installed.iter().map(|s| json!({
+                    "id": s.id,
+                    "slug": s.slug,
+                    "name": s.name,
+                    "description": s.description,
+                    "profileId": s.profile_id,
+                    "scope": s.scope,
+                    "origin": s.origin,
+                })).collect::<Vec<_>>(),
+                "skippedExisting": skipped,
                 "sync": report
             }))
-            .unwrap())
         }
 
         "switch_profile" => {
@@ -490,30 +391,33 @@ fn dispatch_tool(name: &str, args: &Value) -> Result<String, String> {
                 .get("profile")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing 'profile'")?;
-            let harness_arg = args.get("harness").and_then(|v| v.as_str());
-
-            if let Some(h) = harness_arg {
-                let hid = resolve_harness_id(&mgr, h)
+            if let Some(h) = args.get("harness").and_then(|v| v.as_str()) {
+                let hid = mgr
+                    .state()
+                    .resolve_harness_id(h)
                     .ok_or_else(|| format!("Harness '{}' not found", h))?;
                 let pid_opt = if profile_arg.eq_ignore_ascii_case("global") {
                     None
                 } else {
                     Some(
-                        resolve_profile_id(&mgr, profile_arg)
+                        mgr.state()
+                            .resolve_profile_id(profile_arg)
                             .ok_or_else(|| format!("Profile '{}' not found", profile_arg))?,
                     )
                 };
                 let report = mgr
                     .switch_harness_profile(&hid, pid_opt)
                     .map_err(|e| e.to_string())?;
-                Ok(serde_json::to_string_pretty(&report).unwrap())
+                to_pretty_json(&report)
             } else {
-                let pid = resolve_profile_id(&mgr, profile_arg)
+                let pid = mgr
+                    .state()
+                    .resolve_profile_id(profile_arg)
                     .ok_or_else(|| format!("Profile '{}' not found", profile_arg))?;
                 let report = mgr
                     .switch_global_profile(&pid)
                     .map_err(|e| e.to_string())?;
-                Ok(serde_json::to_string_pretty(&report).unwrap())
+                to_pretty_json(&report)
             }
         }
 
@@ -531,7 +435,7 @@ fn dispatch_tool(name: &str, args: &Value) -> Result<String, String> {
             let profile = mgr
                 .create_profile(name, description, "blue".to_string())
                 .map_err(|e| e.to_string())?;
-            Ok(serde_json::to_string_pretty(&profile).unwrap())
+            to_pretty_json(&profile)
         }
 
         "delete_skill" => {
@@ -539,38 +443,45 @@ fn dispatch_tool(name: &str, args: &Value) -> Result<String, String> {
                 .get("skill")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing 'skill'")?;
-            let skill_id = resolve_skill_id(&mgr, skill_q)
-                .ok_or_else(|| format!("Skill '{}' not found", skill_q))?;
+            let profile_filter = args.get("profile").and_then(|v| v.as_str());
+            let skill_id = mgr
+                .state()
+                .resolve_skill_id(skill_q, profile_filter)
+                .map_err(|e| e.to_string())?;
 
             if let Some(h) = args.get("harnessOnly").and_then(|v| v.as_str()) {
-                let hid = resolve_harness_id(&mgr, h)
+                let hid = mgr
+                    .state()
+                    .resolve_harness_id(h)
                     .ok_or_else(|| format!("Harness '{}' not found", h))?;
                 let (skill, report) = mgr
                     .remove_skill_from_harness(&skill_id, &hid)
                     .map_err(|e| e.to_string())?;
-                Ok(serde_json::to_string_pretty(&json!({
+                to_pretty_json(&json!({
                     "removedFromHarness": hid,
                     "skill": skill.name,
                     "sync": report
                 }))
-                .unwrap())
             } else {
                 let report = mgr.delete_skill(&skill_id).map_err(|e| e.to_string())?;
-                Ok(serde_json::to_string_pretty(&report).unwrap())
+                to_pretty_json(&report)
             }
         }
 
         "check_updates" => {
             if let Some(skill_q) = args.get("skill").and_then(|v| v.as_str()) {
-                let skill_id = resolve_skill_id(&mgr, skill_q)
-                    .ok_or_else(|| format!("Skill '{}' not found", skill_q))?;
+                let profile_filter = args.get("profile").and_then(|v| v.as_str());
+                let skill_id = mgr
+                    .state()
+                    .resolve_skill_id(skill_q, profile_filter)
+                    .map_err(|e| e.to_string())?;
                 let res = mgr
                     .check_skill_update(&skill_id)
                     .map_err(|e| e.to_string())?;
-                Ok(serde_json::to_string_pretty(&res).unwrap())
+                to_pretty_json(&res)
             } else {
                 let results = mgr.check_all_updates().map_err(|e| e.to_string())?;
-                Ok(serde_json::to_string_pretty(&results).unwrap())
+                to_pretty_json(&results)
             }
         }
 
@@ -579,49 +490,22 @@ fn dispatch_tool(name: &str, args: &Value) -> Result<String, String> {
                 .get("skill")
                 .and_then(|v| v.as_str())
                 .ok_or("Missing 'skill'")?;
-            let skill_id = resolve_skill_id(&mgr, skill_q)
-                .ok_or_else(|| format!("Skill '{}' not found", skill_q))?;
+            let profile_filter = args.get("profile").and_then(|v| v.as_str());
+            let skill_id = mgr
+                .state()
+                .resolve_skill_id(skill_q, profile_filter)
+                .map_err(|e| e.to_string())?;
             let (skill, report) = mgr
                 .apply_skill_update(&skill_id)
                 .map_err(|e| e.to_string())?;
-            Ok(serde_json::to_string_pretty(&json!({
+            to_pretty_json(&json!({
                 "updated": skill.name,
                 "sync": report
             }))
-            .unwrap())
         }
 
         other => Err(format!("Unknown tool: {}", other)),
     }
-}
-
-fn resolve_profile_id(mgr: &SkillManager, query: &str) -> Option<String> {
-    let q = query.trim().to_lowercase();
-    mgr.state()
-        .profiles
-        .iter()
-        .find(|p| p.id.to_lowercase() == q || p.name.to_lowercase() == q)
-        .map(|p| p.id.clone())
-}
-
-fn resolve_harness_id(mgr: &SkillManager, query: &str) -> Option<String> {
-    let q = query.trim().to_lowercase();
-    mgr.state()
-        .harnesses
-        .iter()
-        .find(|h| h.id.to_lowercase() == q || h.name.to_lowercase() == q)
-        .map(|h| h.id.clone())
-}
-
-fn resolve_skill_id(mgr: &SkillManager, query: &str) -> Option<String> {
-    let q = query.trim().to_lowercase();
-    mgr.state()
-        .skills
-        .iter()
-        .find(|s| {
-            s.id.to_lowercase() == q || s.slug.to_lowercase() == q || s.name.to_lowercase() == q
-        })
-        .map(|s| s.id.clone())
 }
 
 fn parse_scope(mgr: &SkillManager, harnesses_val: Option<&Value>) -> Result<SkillScope, String> {
@@ -637,7 +521,9 @@ fn parse_scope(mgr: &SkillManager, harnesses_val: Option<&Value>) -> Result<Skil
         if s.eq_ignore_ascii_case("all") || s.eq_ignore_ascii_case("global") {
             return Ok(SkillScope::Global);
         }
-        let hid = resolve_harness_id(mgr, s)
+        let hid = mgr
+            .state()
+            .resolve_harness_id(s)
             .ok_or_else(|| format!("Harness '{}' not found", s))?;
         if !ids.contains(&hid) {
             ids.push(hid);
@@ -645,10 +531,6 @@ fn parse_scope(mgr: &SkillManager, harnesses_val: Option<&Value>) -> Result<Skil
     }
     if ids.is_empty() {
         Ok(SkillScope::Global)
-    } else if ids.len() == 1 {
-        Ok(SkillScope::Harness {
-            harness_id: ids.remove(0),
-        })
     } else {
         Ok(SkillScope::Harnesses { harness_ids: ids })
     }
