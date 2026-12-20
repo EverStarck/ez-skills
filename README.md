@@ -14,14 +14,18 @@ Switch skill profiles across **Claude Code, Codex, Cursor, OpenCode, Antigravity
 
 ## Download & Install
 
-Grab the latest installer for **macOS** (Apple Silicon / Intel `.dmg`) or **Linux** (`.AppImage`, `.deb`, `.rpm`) from [GitHub Releases](https://github.com/EverStarck/ez-skills/releases/latest).
+Grab the latest installer for **macOS** (Apple Silicon `aarch64.dmg` / Intel `x64.dmg`) or **Linux** (`.AppImage`, `.deb`, `.rpm`) from [GitHub Releases](https://github.com/EverStarck/ez-skills/releases/latest).
 
-> **macOS note:** Because the app is not notarized with an Apple Developer ID yet, macOS Gatekeeper may warn on first launch. After dragging **ez skills.app** into `/Applications`, run once:
-> ```bash
-> xattr -cr "/Applications/ez skills.app"
-> ```
+### macOS: `"ez skills.app" is damaged and can't be opened`
+Because the app is not notarized with an Apple Developer ID yet, macOS quarantines downloaded `.dmg` builds and shows *"ez skills.app is damaged and can't be opened. You should move it to the Trash."*
 
-Future updates are delivered automatically inside the app (via the **Update** pill next to **Settings**).
+After dragging **ez skills.app** into `/Applications`, remove the quarantine attribute once in Terminal:
+
+```bash
+xattr -cr "/Applications/ez skills.app"
+```
+
+Then open **ez skills** normally. Future updates are delivered automatically inside the app (via the **Update** pill next to **Settings**).
 
 ---
 
