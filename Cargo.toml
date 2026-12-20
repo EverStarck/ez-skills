@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ez-skills-core",
+    "crates/ez-skills-mcp",
+    "src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+authors = ["ez skills"]
+license = "MIT"
