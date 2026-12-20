@@ -10,4 +10,4 @@ members = [
 version = "0.1.0"
 edition = "2021"
 authors = ["ez skills"]
-license = "MIT"
+license-file = "LICENSE"
