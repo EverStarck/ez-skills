@@ -28,13 +28,9 @@ fn load_log(paths: &StoragePaths, skill_id: &str) -> CoreResult<Vec<SkillVersion
 }
 
 fn save_log(paths: &StoragePaths, skill_id: &str, log: &[SkillVersion]) -> CoreResult<()> {
-    let dir = paths.skill_history_dir(skill_id);
-    fs::create_dir_all(&dir)?;
     let lp = log_path(paths, skill_id);
-    let tmp = dir.join("log.json.tmp");
-    fs::write(&tmp, serde_json::to_string_pretty(log)?)?;
-    fs::rename(&tmp, &lp)?;
-    Ok(())
+    let json = serde_json::to_string_pretty(log)?;
+    crate::store::atomic_write_file(&lp, json.as_bytes())
 }
 
 /// Ensure a skill has at least an initial version in its history log (bootstrapping from baseline + vault if needed).

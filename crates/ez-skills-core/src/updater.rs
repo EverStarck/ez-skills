@@ -1,11 +1,11 @@
-use crate::installer::git_shallow_clone;
+use crate::installer::{git_shallow_clone, http_get_text};
 use crate::models::{
     CoreError, CoreResult, DiffHunk, DiffLine, DiffLineKind, FileDiff, FileDiffStatus, Skill,
     SkillOrigin, UpdateCheckResult,
 };
 use crate::skill_parser::{
-    copy_dir_recursive, is_dir_modified_from_baseline, parse_skill_metadata, sha256_hex,
-    snapshot_dir_files,
+    copy_dir_recursive, is_dir_modified_from_baseline, parse_skill_metadata, resolve_safe_subpath,
+    sha256_hex, snapshot_dir_files,
 };
 use crate::store::StoragePaths;
 use chrono::Utc;
@@ -27,6 +27,36 @@ pub fn check_git_skill_against_checkout(
     let baseline_dir = paths.skill_baseline_dir(&skill.id);
     let locally_modified = is_dir_modified_from_baseline(&vault_dir, &baseline_dir);
 
+    match check_git_skill_against_checkout_inner(
+        skill,
+        checkout_dir,
+        latest_sha,
+        &vault_dir,
+        &baseline_dir,
+        locally_modified,
+        now,
+    ) {
+        Ok(res) => res,
+        Err(e) => UpdateCheckResult::from_error(
+            skill.id.clone(),
+            current_ref_label(&skill.origin),
+            Some(short_sha(latest_sha)),
+            locally_modified,
+            now,
+            e.to_string(),
+        ),
+    }
+}
+
+fn check_git_skill_against_checkout_inner(
+    skill: &Skill,
+    checkout_dir: &Path,
+    latest_sha: &str,
+    vault_dir: &Path,
+    baseline_dir: &Path,
+    locally_modified: bool,
+    now: chrono::DateTime<Utc>,
+) -> CoreResult<UpdateCheckResult> {
     let (subpath, commit_sha) = match &skill.origin {
         SkillOrigin::Git {
             subpath,
@@ -34,77 +64,35 @@ pub fn check_git_skill_against_checkout(
             ..
         } => (subpath.as_deref(), commit_sha.as_deref()),
         _ => {
-            return check_skill_update(skill, paths);
+            return Err(CoreError::InvalidInput(
+                "Skill is not a Git-origin skill".into(),
+            ))
         }
     };
 
     let upstream_dir = match subpath {
-        Some(sub) if !sub.is_empty() => checkout_dir.join(sub),
+        Some(sub) if !sub.is_empty() => resolve_safe_subpath(checkout_dir, sub)?,
         _ => checkout_dir.to_path_buf(),
     };
-    if !upstream_dir.exists() {
-        return UpdateCheckResult {
-            skill_id: skill.id.clone(),
-            has_update: false,
-            current_ref: commit_sha.map(short_sha),
-            latest_ref: Some(short_sha(latest_sha)),
-            locally_modified,
-            files_changed: 0,
-            additions: 0,
-            deletions: 0,
-            diffs: Vec::new(),
-            checked_at: now,
-            error: Some(format!(
-                "Upstream subpath '{}' no longer exists in repository",
-                subpath.unwrap_or("")
-            )),
-        };
-    }
 
-    let local_map = match snapshot_dir_files(&vault_dir) {
-        Ok(m) => m,
-        Err(e) => {
-            return UpdateCheckResult {
-                skill_id: skill.id.clone(),
-                has_update: false,
-                current_ref: commit_sha.map(short_sha),
-                latest_ref: Some(short_sha(latest_sha)),
-                locally_modified,
-                files_changed: 0,
-                additions: 0,
-                deletions: 0,
-                diffs: Vec::new(),
-                checked_at: now,
-                error: Some(e.to_string()),
-            };
-        }
-    };
-    let upstream_map = match snapshot_dir_files(&upstream_dir) {
-        Ok(m) => m,
-        Err(e) => {
-            return UpdateCheckResult {
-                skill_id: skill.id.clone(),
-                has_update: false,
-                current_ref: commit_sha.map(short_sha),
-                latest_ref: Some(short_sha(latest_sha)),
-                locally_modified,
-                files_changed: 0,
-                additions: 0,
-                deletions: 0,
-                diffs: Vec::new(),
-                checked_at: now,
-                error: Some(e.to_string()),
-            };
-        }
-    };
-
+    let local_map = snapshot_dir_files(vault_dir)?;
+    let upstream_map = snapshot_dir_files(&upstream_dir)?;
     let diffs = compute_directory_diffs(&local_map, &upstream_map);
+
+    // Compare against baseline (if present) so local customizations alone don't trigger false-positive updates
+    let upstream_changed = if baseline_dir.exists() {
+        let base_map = snapshot_dir_files(baseline_dir)?;
+        base_map != upstream_map
+    } else {
+        !diffs.is_empty()
+    };
+    let sha_changed = commit_sha.map(|c| c != latest_sha).unwrap_or(true);
+    let has_update = upstream_changed || sha_changed;
+
     let additions = diffs.iter().map(|d| d.additions).sum();
     let deletions = diffs.iter().map(|d| d.deletions).sum();
-    let sha_changed = commit_sha.map(|c| c != latest_sha).unwrap_or(true);
-    let has_update = !diffs.is_empty() || sha_changed;
 
-    UpdateCheckResult {
+    Ok(UpdateCheckResult {
         skill_id: skill.id.clone(),
         has_update,
         current_ref: commit_sha.map(short_sha),
@@ -116,7 +104,7 @@ pub fn check_git_skill_against_checkout(
         diffs,
         checked_at: now,
         error: None,
-    }
+    })
 }
 
 /// Check whether an installed skill has upstream updates and compute structured unified diffs.
@@ -126,83 +114,45 @@ pub fn check_skill_update(skill: &Skill, paths: &StoragePaths) -> UpdateCheckRes
     let baseline_dir = paths.skill_baseline_dir(&skill.id);
     let locally_modified = is_dir_modified_from_baseline(&vault_dir, &baseline_dir);
 
-    match check_skill_update_inner(skill, &vault_dir, locally_modified, now) {
+    match check_skill_update_inner(skill, &vault_dir, &baseline_dir, locally_modified, now) {
         Ok(res) => res,
-        Err(e) => UpdateCheckResult {
-            skill_id: skill.id.clone(),
-            has_update: false,
-            current_ref: current_ref_label(&skill.origin),
-            latest_ref: None,
+        Err(e) => UpdateCheckResult::from_error(
+            skill.id.clone(),
+            current_ref_label(&skill.origin),
+            None,
             locally_modified,
-            files_changed: 0,
-            additions: 0,
-            deletions: 0,
-            diffs: Vec::new(),
-            checked_at: now,
-            error: Some(e.to_string()),
-        },
+            now,
+            e.to_string(),
+        ),
     }
 }
 
 fn check_skill_update_inner(
     skill: &Skill,
     vault_dir: &Path,
+    baseline_dir: &Path,
     locally_modified: bool,
     now: chrono::DateTime<Utc>,
 ) -> CoreResult<UpdateCheckResult> {
     match &skill.origin {
         SkillOrigin::Git {
-            repo_url,
-            branch,
-            subpath,
-            commit_sha,
-            ..
+            repo_url, branch, ..
         } => {
             let tmp = TempDir::new()?;
             let (latest_sha, _) = git_shallow_clone(repo_url, branch.as_deref(), tmp.path())?;
-            let upstream_dir = match subpath {
-                Some(sub) if !sub.is_empty() => tmp.path().join(sub),
-                _ => tmp.path().to_path_buf(),
-            };
-            if !upstream_dir.exists() {
-                return Err(CoreError::NotFound(format!(
-                    "Upstream subpath '{}' no longer exists in repository",
-                    subpath.as_deref().unwrap_or("")
-                )));
-            }
-
-            let local_map = snapshot_dir_files(vault_dir)?;
-            let upstream_map = snapshot_dir_files(&upstream_dir)?;
-            let diffs = compute_directory_diffs(&local_map, &upstream_map);
-
-            let additions = diffs.iter().map(|d| d.additions).sum();
-            let deletions = diffs.iter().map(|d| d.deletions).sum();
-            let sha_changed = commit_sha
-                .as_deref()
-                .map(|c| c != latest_sha)
-                .unwrap_or(true);
-            let has_update = !diffs.is_empty() || sha_changed;
-
-            Ok(UpdateCheckResult {
-                skill_id: skill.id.clone(),
-                has_update,
-                current_ref: commit_sha.as_deref().map(short_sha),
-                latest_ref: Some(short_sha(&latest_sha)),
+            check_git_skill_against_checkout_inner(
+                skill,
+                tmp.path(),
+                &latest_sha,
+                vault_dir,
+                baseline_dir,
                 locally_modified,
-                files_changed: diffs.len(),
-                additions,
-                deletions,
-                diffs,
-                checked_at: now,
-                error: None,
-            })
+                now,
+            )
         }
 
         SkillOrigin::Url { url, content_hash } => {
-            let client = reqwest::blocking::Client::builder()
-                .user_agent("ez-skills/0.1")
-                .build()?;
-            let body = client.get(url).send()?.error_for_status()?.text()?;
+            let body = http_get_text(url)?;
             let latest_hash = sha256_hex(body.as_bytes());
 
             let local_map = snapshot_dir_files(vault_dir)?;
@@ -212,7 +162,7 @@ fn check_skill_update_inner(
             let diffs = compute_directory_diffs(&local_map, &upstream_map);
             let additions = diffs.iter().map(|d| d.additions).sum();
             let deletions = diffs.iter().map(|d| d.deletions).sum();
-            let has_update = !diffs.is_empty() || &latest_hash != content_hash;
+            let has_update = &latest_hash != content_hash;
 
             Ok(UpdateCheckResult {
                 skill_id: skill.id.clone(),
@@ -247,12 +197,17 @@ fn check_skill_update_inner(
             };
 
             let diffs = compute_directory_diffs(&local_map, &upstream_map);
+            let has_update = if baseline_dir.exists() {
+                snapshot_dir_files(baseline_dir)? != upstream_map
+            } else {
+                !diffs.is_empty()
+            };
             let additions = diffs.iter().map(|d| d.additions).sum();
             let deletions = diffs.iter().map(|d| d.deletions).sum();
 
             Ok(UpdateCheckResult {
                 skill_id: skill.id.clone(),
-                has_update: !diffs.is_empty(),
+                has_update,
                 current_ref: Some("vault".to_string()),
                 latest_ref: Some("local source".to_string()),
                 locally_modified,
@@ -298,29 +253,18 @@ pub fn apply_skill_update(skill: &mut Skill, paths: &StoragePaths) -> CoreResult
             let tmp = TempDir::new()?;
             let (latest_sha, _) = git_shallow_clone(repo_url, branch.as_deref(), tmp.path())?;
             let upstream_dir = match subpath {
-                Some(sub) if !sub.is_empty() => tmp.path().join(sub),
+                Some(sub) if !sub.is_empty() => resolve_safe_subpath(tmp.path(), sub)?,
                 _ => tmp.path().to_path_buf(),
             };
-            if !upstream_dir.exists() {
-                return Err(CoreError::NotFound(
-                    "Upstream subpath no longer exists in repository".into(),
-                ));
-            }
             copy_dir_recursive(&upstream_dir, &vault_dir)?;
             copy_dir_recursive(&upstream_dir, &baseline_dir)?;
             *commit_sha = Some(latest_sha);
         }
 
         SkillOrigin::Url { url, content_hash } => {
-            let client = reqwest::blocking::Client::builder()
-                .user_agent("ez-skills/0.1")
-                .build()?;
-            let body = client.get(&*url).send()?.error_for_status()?.text()?;
+            let body = http_get_text(url)?;
             let latest_hash = sha256_hex(body.as_bytes());
-            fs::create_dir_all(&vault_dir)?;
-            fs::create_dir_all(&baseline_dir)?;
-            fs::write(vault_dir.join("SKILL.md"), &body)?;
-            fs::write(baseline_dir.join("SKILL.md"), &body)?;
+            replace_single_skill_md(&vault_dir, &baseline_dir, body.as_bytes())?;
             *content_hash = latest_hash;
         }
 
@@ -334,10 +278,7 @@ pub fn apply_skill_update(skill: &mut Skill, paths: &StoragePaths) -> CoreResult
             }
             if src.is_file() {
                 let bytes = fs::read(&src)?;
-                fs::create_dir_all(&vault_dir)?;
-                fs::create_dir_all(&baseline_dir)?;
-                fs::write(vault_dir.join("SKILL.md"), &bytes)?;
-                fs::write(baseline_dir.join("SKILL.md"), &bytes)?;
+                replace_single_skill_md(&vault_dir, &baseline_dir, &bytes)?;
             } else {
                 copy_dir_recursive(&src, &vault_dir)?;
                 copy_dir_recursive(&src, &baseline_dir)?;
@@ -361,6 +302,24 @@ pub fn apply_skill_update(skill: &mut Skill, paths: &StoragePaths) -> CoreResult
     skill.latest_ref = None;
 
     Ok(())
+}
+
+fn replace_single_skill_md(vault_dir: &Path, baseline_dir: &Path, bytes: &[u8]) -> CoreResult<()> {
+    if vault_dir.exists() {
+        fs::remove_dir_all(vault_dir)?;
+    }
+    if baseline_dir.exists() {
+        fs::remove_dir_all(baseline_dir)?;
+    }
+    fs::create_dir_all(vault_dir)?;
+    fs::create_dir_all(baseline_dir)?;
+    fs::write(vault_dir.join("SKILL.md"), bytes)?;
+    fs::write(baseline_dir.join("SKILL.md"), bytes)?;
+    Ok(())
+}
+
+fn is_binary_bytes(bytes: &[u8]) -> bool {
+    bytes[..bytes.len().min(4096)].contains(&0)
 }
 
 /// Compute unified diffs between local vault files and upstream files.
@@ -390,6 +349,30 @@ pub fn compute_directory_diffs(
             (Some(_), Some(_)) => FileDiffStatus::Modified,
             (None, None) => continue,
         };
+
+        let is_bin = old_bytes.map(|b| is_binary_bytes(b)).unwrap_or(false)
+            || new_bytes.map(|b| is_binary_bytes(b)).unwrap_or(false);
+
+        if is_bin {
+            let old_len = old_bytes.map(|b| b.len()).unwrap_or(0);
+            let new_len = new_bytes.map(|b| b.len()).unwrap_or(0);
+            diffs.push(FileDiff {
+                path,
+                status,
+                additions: 0,
+                deletions: 0,
+                hunks: vec![DiffHunk {
+                    header: format!("@@ binary ({} bytes -> {} bytes) @@", old_len, new_len),
+                    lines: vec![DiffLine {
+                        kind: DiffLineKind::Context,
+                        old_line: None,
+                        new_line: None,
+                        content: "Binary file changed (diff omitted)".to_string(),
+                    }],
+                }],
+            });
+            continue;
+        }
 
         let old_text = old_bytes
             .map(|b| String::from_utf8_lossy(b).to_string())
@@ -482,7 +465,7 @@ fn build_unified_hunks(old_text: &str, new_text: &str) -> (Vec<DiffHunk>, usize,
     (hunks, total_add, total_del)
 }
 
-fn current_ref_label(origin: &SkillOrigin) -> Option<String> {
+pub fn current_ref_label(origin: &SkillOrigin) -> Option<String> {
     match origin {
         SkillOrigin::Git { commit_sha, .. } => commit_sha.as_deref().map(short_sha),
         SkillOrigin::Url { content_hash, .. } => Some(short_sha(content_hash)),
@@ -491,6 +474,6 @@ fn current_ref_label(origin: &SkillOrigin) -> Option<String> {
     }
 }
 
-fn short_sha(s: &str) -> String {
+pub fn short_sha(s: &str) -> String {
     s.chars().take(7).collect()
 }

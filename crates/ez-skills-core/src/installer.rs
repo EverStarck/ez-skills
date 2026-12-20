@@ -1,18 +1,27 @@
+use crate::harnesses::expand_tilde;
 use crate::models::{
     CoreError, CoreResult, GitInspectResult, InstallSkillRequest, InstallSource,
     RemoteSkillCandidate, Skill, SkillOrigin, SkillScope,
 };
 use crate::skill_parser::{
-    copy_dir_recursive, parse_skill_metadata, sanitize_slug, sha256_hex, should_ignore_rel_path,
+    copy_dir_recursive, parse_skill_metadata, resolve_safe_subpath, sanitize_slug, sha256_hex,
+    should_ignore_rel_path,
 };
 use crate::store::StoragePaths;
 use chrono::Utc;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::io::Read;
+use std::net::IpAddr;
+use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 use tempfile::TempDir;
 use uuid::Uuid;
 use walkdir::WalkDir;
+
+const HTTP_TIMEOUT_SECS: u64 = 30;
+const HTTP_CONNECT_TIMEOUT_SECS: u64 = 10;
+const MAX_HTTP_BYTES: u64 = 5 * 1024 * 1024; // 5 MB
 
 #[derive(Debug, Clone)]
 pub struct ParsedGitSpec {
@@ -22,7 +31,82 @@ pub struct ParsedGitSpec {
     pub subpath: Option<String>,
 }
 
-/// Parses GitHub shorthand (`owner/repo`, `owner/repo/subpath`), GitHub tree URLs, or full Git URLs.
+/// Validate a remote HTTP(S) URL and fetch its UTF-8 text body with timeout and size limits.
+/// Blocks loopback, link-local, and private RFC1918 hosts to prevent SSRF.
+pub fn http_get_text(url: &str) -> CoreResult<String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return Err(CoreError::InvalidInput(
+            "URL must start with http:// or https://".into(),
+        ));
+    }
+
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|e| CoreError::InvalidInput(format!("Invalid URL '{}': {}", trimmed, e)))?;
+    if let Some(host) = parsed.host_str() {
+        let lower = host.to_ascii_lowercase();
+        if lower == "localhost"
+            || lower.ends_with(".localhost")
+            || lower.ends_with(".local")
+            || lower == "metadata.google.internal"
+        {
+            return Err(CoreError::InvalidInput(format!(
+                "Refusing to fetch local/internal host '{}'",
+                host
+            )));
+        }
+        if let Ok(ip) = host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+        {
+            if is_non_public_ip(ip) {
+                return Err(CoreError::InvalidInput(format!(
+                    "Refusing to fetch private/loopback IP '{}'",
+                    ip
+                )));
+            }
+        }
+    }
+
+    let client = reqwest::blocking::Client::builder()
+        .user_agent("ez-skills/0.1")
+        .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+        .connect_timeout(Duration::from_secs(HTTP_CONNECT_TIMEOUT_SECS))
+        .build()?;
+    let resp = client.get(trimmed).send()?.error_for_status()?;
+    let mut buf = Vec::new();
+    let bytes_read = resp.take(MAX_HTTP_BYTES + 1).read_to_end(&mut buf)?;
+    if bytes_read as u64 > MAX_HTTP_BYTES {
+        return Err(CoreError::InvalidInput(format!(
+            "Remote skill exceeds maximum size ({} MB)",
+            MAX_HTTP_BYTES / (1024 * 1024)
+        )));
+    }
+    String::from_utf8(buf)
+        .map_err(|_| CoreError::InvalidInput("Remote URL did not return valid UTF-8 text".into()))
+}
+
+fn is_non_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0b1100_0000) == 64)
+        }
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// Parses GitHub shorthand (`owner/repo`, `owner/repo/subpath`), GitHub tree/blob URLs, or full Git URLs.
 pub fn parse_git_source(
     input: &str,
     explicit_branch: Option<&str>,
@@ -31,6 +115,16 @@ pub fn parse_git_source(
     let raw = input.trim().trim_end_matches('/');
     if raw.is_empty() {
         return Err(CoreError::InvalidInput("Git source cannot be empty".into()));
+    }
+    if raw.starts_with('-') {
+        return Err(CoreError::InvalidInput(
+            "Git source cannot start with '-'".into(),
+        ));
+    }
+    if raw.starts_with("file://") {
+        return Err(CoreError::InvalidInput(
+            "file:// git sources are not allowed; use Local install instead".into(),
+        ));
     }
 
     let repo_url: String;
@@ -41,6 +135,14 @@ pub fn parse_git_source(
     let mut subpath: Option<String> = explicit_subpath
         .map(|s| s.trim().trim_matches('/').to_string())
         .filter(|s| !s.is_empty());
+
+    if let Some(ref b) = branch {
+        if b.starts_with('-') {
+            return Err(CoreError::InvalidInput(
+                "Branch name cannot start with '-'".into(),
+            ));
+        }
+    }
 
     if raw.starts_with("https://github.com/") || raw.starts_with("http://github.com/") {
         let stripped = raw
@@ -60,6 +162,11 @@ pub fn parse_git_source(
 
         if parts.len() >= 4 && (parts[2] == "tree" || parts[2] == "blob") {
             if branch.is_none() {
+                if parts[3].starts_with('-') {
+                    return Err(CoreError::InvalidInput(
+                        "Branch name cannot start with '-'".into(),
+                    ));
+                }
                 branch = Some(parts[3].to_string());
             }
             if parts.len() > 4 && subpath.is_none() {
@@ -81,7 +188,6 @@ pub fn parse_git_source(
         || raw.starts_with("https://")
         || raw.starts_with("git@")
         || raw.starts_with("ssh://")
-        || raw.starts_with("file://")
     {
         repo_url = raw.to_string();
         display_repo = raw
@@ -116,17 +222,42 @@ pub fn parse_git_source(
     })
 }
 
+/// Clone a git repository safely: symlinks disabled, file:// protocol blocked, `--` before positional args.
 pub fn git_shallow_clone(
     repo_url: &str,
     branch: Option<&str>,
     dest: &Path,
 ) -> CoreResult<(String, String)> {
+    if repo_url.trim().starts_with('-') {
+        return Err(CoreError::InvalidInput(
+            "Repository URL cannot start with '-'".into(),
+        ));
+    }
+    if repo_url.trim().starts_with("file://") {
+        return Err(CoreError::InvalidInput(
+            "file:// git sources are not allowed".into(),
+        ));
+    }
+    if let Some(b) = branch {
+        if b.trim().starts_with('-') {
+            return Err(CoreError::InvalidInput(
+                "Branch name cannot start with '-'".into(),
+            ));
+        }
+    }
+
     let mut cmd = Command::new("git");
-    cmd.arg("clone").arg("--depth").arg("1");
+    cmd.arg("clone")
+        .arg("--depth")
+        .arg("1")
+        .arg("-c")
+        .arg("core.symlinks=false")
+        .arg("-c")
+        .arg("protocol.file.allow=never");
     if let Some(b) = branch {
         cmd.arg("--branch").arg(b);
     }
-    cmd.arg(repo_url).arg(dest);
+    cmd.arg("--").arg(repo_url).arg(dest);
     cmd.env("GIT_TERMINAL_PROMPT", "0");
 
     let output = cmd.output().map_err(|e| {
@@ -167,7 +298,8 @@ pub fn git_shallow_clone(
     Ok((commit_sha, resolved_branch))
 }
 
-/// Install multiple skills from a single already-cloned git checkout (zero extra network calls).
+/// Install one or more skills from an already-cloned git checkout (zero extra network calls).
+/// Cleans up all newly created vault/baseline directories if any subpath fails.
 pub fn install_skills_from_checkout(
     checkout_dir: &Path,
     repo_url: &str,
@@ -177,69 +309,84 @@ pub fn install_skills_from_checkout(
     subpaths: &[String],
     profile_id: &str,
     scope: &SkillScope,
+    group: Option<&str>,
     paths: &StoragePaths,
 ) -> CoreResult<Vec<Skill>> {
     paths.ensure_dirs()?;
     let now = Utc::now();
-    let mut installed = Vec::with_capacity(subpaths.len());
+    let clean_group = group
+        .map(|g| g.trim().to_string())
+        .filter(|g| !g.is_empty());
+    let mut installed: Vec<Skill> = Vec::with_capacity(subpaths.len());
 
-    for raw_sub in subpaths {
-        let sub = raw_sub.trim().trim_matches('/');
-        let source_dir = if sub.is_empty() {
-            checkout_dir.to_path_buf()
-        } else {
-            let p = checkout_dir.join(sub);
-            if !p.is_dir() {
+    let result: CoreResult<()> = (|| {
+        for raw_sub in subpaths {
+            let sub = raw_sub.trim().trim_matches('/');
+            let source_dir = resolve_safe_subpath(checkout_dir, sub)?;
+            if !source_dir.is_dir() {
                 return Err(CoreError::NotFound(format!(
-                    "Subpath '{}' not found in {}",
+                    "Subpath '{}' is not a directory in {}",
                     sub, display_repo
                 )));
             }
-            p
-        };
 
-        let skill_id = Uuid::new_v4().to_string();
-        let vault_dest = paths.skill_vault_dir(&skill_id);
-        let baseline_dest = paths.skill_baseline_dir(&skill_id);
+            let skill_id = Uuid::new_v4().to_string();
+            let vault_dest = paths.skill_vault_dir(&skill_id);
+            let baseline_dest = paths.skill_baseline_dir(&skill_id);
 
-        copy_dir_recursive(&source_dir, &vault_dest)?;
-        copy_dir_recursive(&source_dir, &baseline_dest)?;
+            if let Err(e) = copy_dir_recursive(&source_dir, &vault_dest)
+                .and_then(|_| copy_dir_recursive(&source_dir, &baseline_dest))
+            {
+                let _ = fs::remove_dir_all(&vault_dest);
+                let _ = fs::remove_dir_all(&baseline_dest);
+                return Err(e);
+            }
 
-        let raw_slug = if !sub.is_empty() {
-            sub.rsplit('/').next().unwrap_or("skill")
-        } else {
-            display_repo.rsplit('/').next().unwrap_or("skill")
-        };
-        let slug = sanitize_slug(raw_slug);
-        let parsed = parse_skill_metadata(&vault_dest, &slug);
+            let raw_slug = if !sub.is_empty() {
+                sub.rsplit('/').next().unwrap_or("skill")
+            } else {
+                display_repo.rsplit('/').next().unwrap_or("skill")
+            };
+            let slug = sanitize_slug(raw_slug);
+            let parsed = parse_skill_metadata(&vault_dest, &slug);
 
-        installed.push(Skill {
-            id: skill_id,
-            slug,
-            name: parsed.name,
-            description: parsed.description,
-            profile_id: profile_id.to_string(),
-            group: None,
-            scope: scope.clone(),
-            enabled: true,
-            origin: SkillOrigin::Git {
-                repo_url: repo_url.to_string(),
-                display_repo: display_repo.to_string(),
-                branch: Some(branch.to_string()),
-                subpath: if sub.is_empty() {
-                    None
-                } else {
-                    Some(sub.to_string())
+            installed.push(Skill {
+                id: skill_id,
+                slug,
+                name: parsed.name,
+                description: parsed.description,
+                profile_id: profile_id.to_string(),
+                group: clean_group.clone(),
+                scope: scope.clone(),
+                enabled: true,
+                origin: SkillOrigin::Git {
+                    repo_url: repo_url.to_string(),
+                    display_repo: display_repo.to_string(),
+                    branch: Some(branch.to_string()),
+                    subpath: if sub.is_empty() {
+                        None
+                    } else {
+                        Some(sub.to_string())
+                    },
+                    commit_sha: Some(commit_sha.to_string()),
                 },
-                commit_sha: Some(commit_sha.to_string()),
-            },
-            installed_at: now,
-            updated_at: now,
-            last_checked_at: Some(now),
-            locally_modified: false,
-            update_available: false,
-            latest_ref: None,
-        });
+                installed_at: now,
+                updated_at: now,
+                last_checked_at: Some(now),
+                locally_modified: false,
+                update_available: false,
+                latest_ref: None,
+            });
+        }
+        Ok(())
+    })();
+
+    if let Err(e) = result {
+        for skill in &installed {
+            let _ = fs::remove_dir_all(paths.skill_vault_dir(&skill.id));
+            let _ = fs::remove_dir_all(paths.skill_baseline_dir(&skill.id));
+        }
+        return Err(e);
     }
 
     Ok(installed)
@@ -256,17 +403,11 @@ pub fn inspect_git_source_with_checkout(
         git_shallow_clone(&spec.repo_url, spec.branch.as_deref(), tmp.path())?;
 
     let search_root = if let Some(ref sub) = spec.subpath {
-        let p = tmp.path().join(sub);
-        if !p.exists() {
-            return Err(CoreError::NotFound(format!(
-                "Subpath '{}' not found in {}",
-                sub, spec.display_repo
-            )));
-        }
-        p
+        resolve_safe_subpath(tmp.path(), sub)?
     } else {
-        tmp.path().to_path_buf()
+        fs::canonicalize(tmp.path())?
     };
+    let canon_root = fs::canonicalize(tmp.path())?;
 
     let mut candidates = Vec::new();
     for entry in WalkDir::new(&search_root)
@@ -286,7 +427,7 @@ pub fn inspect_git_source_with_checkout(
             continue;
         };
         let rel = skill_dir
-            .strip_prefix(tmp.path())
+            .strip_prefix(&canon_root)
             .unwrap_or(Path::new(""))
             .to_string_lossy()
             .replace('\\', "/");
@@ -332,15 +473,14 @@ pub fn inspect_git_source(source: &str, branch: Option<&str>) -> CoreResult<GitI
     Ok(res)
 }
 
-pub fn install_skill(
-    req: InstallSkillRequest,
-    paths: &StoragePaths,
-) -> CoreResult<Skill> {
+pub fn install_skill(req: InstallSkillRequest, paths: &StoragePaths) -> CoreResult<Skill> {
     paths.ensure_dirs()?;
-    let skill_id = Uuid::new_v4().to_string();
-    let vault_dest = paths.skill_vault_dir(&skill_id);
-    let baseline_dest = paths.skill_baseline_dir(&skill_id);
     let now = Utc::now();
+    let clean_group = req
+        .group
+        .as_deref()
+        .map(|g| g.trim().to_string())
+        .filter(|g| !g.is_empty());
 
     match req.source {
         InstallSource::Git {
@@ -352,72 +492,31 @@ pub fn install_skill(
             let tmp = TempDir::new()?;
             let (commit_sha, resolved_branch) =
                 git_shallow_clone(&spec.repo_url, spec.branch.as_deref(), tmp.path())?;
-
-            let source_dir: PathBuf = match &spec.subpath {
-                Some(sub) if !sub.is_empty() => {
-                    let p = tmp.path().join(sub);
-                    if !p.is_dir() {
-                        return Err(CoreError::NotFound(format!(
-                            "Subpath '{}' not found in {}",
-                            sub, spec.display_repo
-                        )));
-                    }
-                    p
-                }
-                _ => tmp.path().to_path_buf(),
-            };
-
-            copy_dir_recursive(&source_dir, &vault_dest)?;
-            copy_dir_recursive(&source_dir, &baseline_dest)?;
-
-            let raw_slug = spec
-                .subpath
-                .as_deref()
-                .and_then(|s| s.rsplit('/').next())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| {
-                    spec.display_repo.rsplit('/').next().unwrap_or("skill")
-                });
-            let slug = sanitize_slug(raw_slug);
-            let parsed = parse_skill_metadata(&vault_dest, &slug);
-
-            Ok(Skill {
-                id: skill_id,
-                slug,
-                name: parsed.name,
-                description: parsed.description,
-                profile_id: req.profile_id,
-                group: None,
-                scope: req.scope,
-                enabled: true,
-                origin: SkillOrigin::Git {
-                    repo_url: spec.repo_url,
-                    display_repo: spec.display_repo,
-                    branch: Some(spec.branch.unwrap_or(resolved_branch)),
-                    subpath: spec.subpath,
-                    commit_sha: Some(commit_sha),
-                },
-                installed_at: now,
-                updated_at: now,
-                last_checked_at: Some(now),
-                locally_modified: false,
-                update_available: false,
-                latest_ref: None,
-            })
+            let eff_branch = spec.branch.unwrap_or(resolved_branch);
+            let subpaths = vec![spec.subpath.unwrap_or_default()];
+            let mut skills = install_skills_from_checkout(
+                tmp.path(),
+                &spec.repo_url,
+                &spec.display_repo,
+                &eff_branch,
+                &commit_sha,
+                &subpaths,
+                &req.profile_id,
+                &req.scope,
+                clean_group.as_deref(),
+                paths,
+            )?;
+            Ok(skills.remove(0))
         }
 
         InstallSource::Url { url, slug } => {
             let trimmed = url.trim().to_string();
-            if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
-                return Err(CoreError::InvalidInput(
-                    "URL must start with http:// or https://".into(),
-                ));
-            }
-            let client = reqwest::blocking::Client::builder()
-                .user_agent("ez-skills/0.1")
-                .build()?;
-            let body = client.get(&trimmed).send()?.error_for_status()?.text()?;
+            let body = http_get_text(&trimmed)?;
             let content_hash = sha256_hex(body.as_bytes());
+
+            let skill_id = Uuid::new_v4().to_string();
+            let vault_dest = paths.skill_vault_dir(&skill_id);
+            let baseline_dest = paths.skill_baseline_dir(&skill_id);
 
             fs::create_dir_all(&vault_dest)?;
             fs::create_dir_all(&baseline_dest)?;
@@ -436,7 +535,7 @@ pub fn install_skill(
                 name: parsed.name,
                 description: parsed.description,
                 profile_id: req.profile_id,
-                group: None,
+                group: clean_group,
                 scope: req.scope,
                 enabled: true,
                 origin: SkillOrigin::Url {
@@ -453,22 +552,34 @@ pub fn install_skill(
         }
 
         InstallSource::Local { path } => {
-            let src = PathBuf::from(path.trim());
+            let src = expand_tilde(path.trim(), &paths.home_dir);
             if !src.exists() {
                 return Err(CoreError::NotFound(format!(
                     "Local path does not exist: {}",
                     src.display()
                 )));
             }
-            if src.is_file() {
-                fs::create_dir_all(&vault_dest)?;
-                fs::create_dir_all(&baseline_dest)?;
-                let content = fs::read(&src)?;
-                fs::write(vault_dest.join("SKILL.md"), &content)?;
-                fs::write(baseline_dest.join("SKILL.md"), &content)?;
+            let skill_id = Uuid::new_v4().to_string();
+            let vault_dest = paths.skill_vault_dir(&skill_id);
+            let baseline_dest = paths.skill_baseline_dir(&skill_id);
+
+            let copy_res = if src.is_file() {
+                (|| -> CoreResult<()> {
+                    fs::create_dir_all(&vault_dest)?;
+                    fs::create_dir_all(&baseline_dest)?;
+                    let content = fs::read(&src)?;
+                    fs::write(vault_dest.join("SKILL.md"), &content)?;
+                    fs::write(baseline_dest.join("SKILL.md"), &content)?;
+                    Ok(())
+                })()
             } else {
-                copy_dir_recursive(&src, &vault_dest)?;
-                copy_dir_recursive(&src, &baseline_dest)?;
+                copy_dir_recursive(&src, &vault_dest)
+                    .and_then(|_| copy_dir_recursive(&src, &baseline_dest))
+            };
+            if let Err(e) = copy_res {
+                let _ = fs::remove_dir_all(&vault_dest);
+                let _ = fs::remove_dir_all(&baseline_dest);
+                return Err(e);
             }
 
             let folder_name = src
@@ -484,7 +595,7 @@ pub fn install_skill(
                 name: parsed.name,
                 description: parsed.description,
                 profile_id: req.profile_id,
-                group: None,
+                group: clean_group,
                 scope: req.scope,
                 enabled: true,
                 origin: SkillOrigin::Local {
@@ -509,6 +620,8 @@ pub fn install_skill(
             if trimmed_name.is_empty() {
                 return Err(CoreError::InvalidInput("Skill name cannot be empty".into()));
             }
+            let skill_id = Uuid::new_v4().to_string();
+            let vault_dest = paths.skill_vault_dir(&skill_id);
             let clean_slug = sanitize_slug(slug.as_deref().unwrap_or(trimmed_name));
             let body = content.unwrap_or_else(|| {
                 format!(
@@ -528,7 +641,7 @@ pub fn install_skill(
                 name: trimmed_name.to_string(),
                 description: description.trim().to_string(),
                 profile_id: req.profile_id,
-                group: None,
+                group: clean_group,
                 scope: req.scope,
                 enabled: true,
                 origin: SkillOrigin::Custom,
@@ -543,12 +656,13 @@ pub fn install_skill(
     }
 }
 
+/// Copy an existing discovered skill into vault + baseline. Does NOT delete `source_path`
+/// so the caller can commit state first and remove the original only after persistence succeeds.
 pub fn import_existing_skill(
     source_path: &Path,
     slug: &str,
     profile_id: String,
     scope: SkillScope,
-    replace_original: bool,
     paths: &StoragePaths,
 ) -> CoreResult<Skill> {
     if !source_path.exists() {
@@ -561,16 +675,12 @@ pub fn import_existing_skill(
     let vault_dest = paths.skill_vault_dir(&skill_id);
     let baseline_dest = paths.skill_baseline_dir(&skill_id);
 
-    copy_dir_recursive(source_path, &vault_dest)?;
-    copy_dir_recursive(source_path, &baseline_dest)?;
-
-    if replace_original {
-        let meta = fs::symlink_metadata(source_path)?;
-        if meta.file_type().is_symlink() || meta.is_file() {
-            fs::remove_file(source_path)?;
-        } else if meta.is_dir() {
-            fs::remove_dir_all(source_path)?;
-        }
+    if let Err(e) = copy_dir_recursive(source_path, &vault_dest)
+        .and_then(|_| copy_dir_recursive(source_path, &baseline_dest))
+    {
+        let _ = fs::remove_dir_all(&vault_dest);
+        let _ = fs::remove_dir_all(&baseline_dest);
+        return Err(e);
     }
 
     let clean_slug = sanitize_slug(slug);
@@ -611,4 +721,14 @@ fn infer_slug_from_url(url: &str) -> String {
             .to_string();
     }
     "url-skill".to_string()
+}
+
+pub fn remove_path_entry(path: &Path) -> CoreResult<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || meta.is_file() {
+        fs::remove_file(path)?;
+    } else if meta.is_dir() {
+        fs::remove_dir_all(path)?;
+    }
+    Ok(())
 }

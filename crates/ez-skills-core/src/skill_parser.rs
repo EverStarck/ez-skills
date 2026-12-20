@@ -1,9 +1,13 @@
 use crate::models::{CoreError, CoreResult, SkillFileEntry};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use walkdir::WalkDir;
+
+const MAX_COPY_FILES: usize = 2_000;
+const MAX_COPY_BYTES: u64 = 50 * 1024 * 1024; // 50 MB
 
 #[derive(Debug, Clone)]
 pub struct ParsedSkillMeta {
@@ -152,7 +156,8 @@ pub fn humanize_slug(slug: &str) -> String {
         .join(" ")
 }
 
-/// Safely resolve a relative path inside a skill directory, blocking path traversal.
+/// Safely resolve a relative path inside a skill directory, blocking lexical path traversal
+/// AND symlink escapes outside `base`.
 pub fn resolve_safe_relative(base: &Path, relative_path: &str) -> CoreResult<PathBuf> {
     let rel = Path::new(relative_path);
     if rel.is_absolute() {
@@ -175,7 +180,52 @@ pub fn resolve_safe_relative(base: &Path, relative_path: &str) -> CoreResult<Pat
     if clean.as_os_str().is_empty() {
         return Err(CoreError::InvalidInput("Empty file path".into()));
     }
+
+    let canon_base = fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
+    let mut cursor = canon_base.clone();
+    for comp in clean.components() {
+        cursor.push(comp);
+        if let Ok(meta) = fs::symlink_metadata(&cursor) {
+            if meta.file_type().is_symlink() {
+                return Err(CoreError::InvalidInput(
+                    "Symlink path traversal is not allowed".into(),
+                ));
+            }
+            if let Ok(canon_cur) = fs::canonicalize(&cursor) {
+                if !canon_cur.starts_with(&canon_base) {
+                    return Err(CoreError::InvalidInput(
+                        "Path escapes target directory".into(),
+                    ));
+                }
+            }
+        }
+    }
+
     Ok(base.join(clean))
+}
+
+/// Safely resolve a subpath inside a git checkout directory, verifying canonical containment.
+pub fn resolve_safe_subpath(checkout_dir: &Path, subpath: &str) -> CoreResult<PathBuf> {
+    let trimmed = subpath.trim().trim_matches('/');
+    if trimmed.is_empty() {
+        return Ok(checkout_dir.to_path_buf());
+    }
+    let candidate = resolve_safe_relative(checkout_dir, trimmed)?;
+    if !candidate.exists() {
+        return Err(CoreError::NotFound(format!(
+            "Subpath '{}' not found",
+            trimmed
+        )));
+    }
+    let canon_base = fs::canonicalize(checkout_dir)?;
+    let canon_cand = fs::canonicalize(&candidate)?;
+    if !canon_cand.starts_with(&canon_base) {
+        return Err(CoreError::InvalidInput(format!(
+            "Subpath '{}' escapes repository root",
+            trimmed
+        )));
+    }
+    Ok(canon_cand)
 }
 
 pub fn list_skill_files(dir: &Path) -> CoreResult<Vec<SkillFileEntry>> {
@@ -222,20 +272,59 @@ pub fn should_ignore_rel_path(rel: &str) -> bool {
 }
 
 fn is_probably_text(path: &Path) -> bool {
-    if let Ok(bytes) = fs::read(path) {
-        let sample = &bytes[..bytes.len().min(4096)];
-        !sample.contains(&0)
-    } else {
-        false
+    let Ok(file) = File::open(path) else {
+        return false;
+    };
+    let mut buf = Vec::with_capacity(4096);
+    if file.take(4096).read_to_end(&mut buf).is_err() {
+        return false;
     }
+    !buf.contains(&0)
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct CopyOptions {
+    pub ignore_dev_artifacts: bool,
+    pub preserve_symlinks: bool,
+    pub enforce_limits: bool,
+}
+
+/// Safe recursive copy for untrusted skill sources (never follows or preserves symlinks, enforces size/count caps).
 pub fn copy_dir_recursive(src: &Path, dst: &Path) -> CoreResult<()> {
+    copy_dir_with_options(
+        src,
+        dst,
+        CopyOptions {
+            ignore_dev_artifacts: true,
+            preserve_symlinks: false,
+            enforce_limits: true,
+        },
+    )
+}
+
+/// Faithful recursive copy for internal backup/restore (preserves dotfiles and local symlinks without dereferencing).
+pub fn copy_dir_exact(src: &Path, dst: &Path) -> CoreResult<()> {
+    copy_dir_with_options(
+        src,
+        dst,
+        CopyOptions {
+            ignore_dev_artifacts: false,
+            preserve_symlinks: true,
+            enforce_limits: false,
+        },
+    )
+}
+
+pub fn copy_dir_with_options(src: &Path, dst: &Path, opts: CopyOptions) -> CoreResult<()> {
     if dst.exists() {
         fs::remove_dir_all(dst)?;
     }
     fs::create_dir_all(dst)?;
-    for entry in WalkDir::new(src).follow_links(true).into_iter().flatten() {
+
+    let mut file_count = 0usize;
+    let mut total_bytes = 0u64;
+
+    for entry in WalkDir::new(src).follow_links(false).into_iter().flatten() {
         let path = entry.path();
         let rel = match path.strip_prefix(src) {
             Ok(r) => r,
@@ -244,14 +333,48 @@ pub fn copy_dir_recursive(src: &Path, dst: &Path) -> CoreResult<()> {
         if rel.as_os_str().is_empty() {
             continue;
         }
-        let rel_str = rel.to_string_lossy().replace('\\', "/");
-        if should_ignore_rel_path(&rel_str) {
-            continue;
+        if opts.ignore_dev_artifacts {
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            if should_ignore_rel_path(&rel_str) {
+                continue;
+            }
         }
         let target = dst.join(rel);
-        if entry.file_type().is_dir() {
+        let ft = entry.file_type();
+        if ft.is_symlink() {
+            if opts.preserve_symlinks {
+                if let Ok(link_target) = fs::read_link(path) {
+                    if let Some(parent) = target.parent() {
+                        fs::create_dir_all(parent)?;
+                    }
+                    let _ = crate::sync::create_symlink(&link_target, &target);
+                }
+            }
+            // Never dereference symlinks when copying untrusted skill sources
+            continue;
+        }
+        if ft.is_dir() {
             fs::create_dir_all(&target)?;
-        } else if entry.file_type().is_file() {
+        } else if ft.is_file() {
+            if opts.enforce_limits {
+                file_count += 1;
+                if file_count > MAX_COPY_FILES {
+                    let _ = fs::remove_dir_all(dst);
+                    return Err(CoreError::InvalidInput(format!(
+                        "Skill exceeds maximum file count ({} files)",
+                        MAX_COPY_FILES
+                    )));
+                }
+                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                total_bytes = total_bytes.saturating_add(size);
+                if total_bytes > MAX_COPY_BYTES {
+                    let _ = fs::remove_dir_all(dst);
+                    return Err(CoreError::InvalidInput(format!(
+                        "Skill exceeds maximum total size ({} MB)",
+                        MAX_COPY_BYTES / (1024 * 1024)
+                    )));
+                }
+            }
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)?;
             }

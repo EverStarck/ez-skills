@@ -1,12 +1,22 @@
 use crate::harnesses::expand_tilde;
 use crate::models::{AppState, CoreResult, DiscoveredSkill, Skill, SyncReport};
 use crate::skill_parser::parse_skill_metadata;
-use crate::store::{is_path_inside, StoragePaths};
+use crate::store::{is_managed_symlink_target, StoragePaths};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use uuid::Uuid;
+
+#[derive(Debug, Clone)]
+pub struct UnmanagedEntry {
+    pub harness_id: String,
+    pub harness_name: String,
+    pub slug: String,
+    pub original_path: PathBuf,
+    pub is_symlink: bool,
+    pub symlink_target: Option<String>,
+}
 
 /// Synchronize all enabled harnesses' skills directories with the active profile(s).
 /// Uses atomic symlink swaps so running AI harnesses immediately see the switched skills.
@@ -44,6 +54,7 @@ pub fn sync_all(state: &mut AppState, paths: &StoragePaths) -> CoreResult<SyncRe
 
         // Collect desired skills for this harness.
         // If both a global skill and a harness-specific skill share a slug, harness-specific wins.
+        // Warn on unexpected same-priority slug collisions.
         let mut desired: HashMap<String, &Skill> = HashMap::new();
         for skill in &state.skills {
             if !skill.enabled || skill.profile_id != effective_profile_id {
@@ -52,8 +63,15 @@ pub fn sync_all(state: &mut AppState, paths: &StoragePaths) -> CoreResult<SyncRe
             if !skill.scope.matches_harness(&harness.id) {
                 continue;
             }
-            if skill.scope.is_global() {
-                desired.entry(skill.slug.clone()).or_insert(skill);
+            if let Some(existing) = desired.get(&skill.slug) {
+                if !skill.scope.is_global() && existing.scope.is_global() {
+                    desired.insert(skill.slug.clone(), skill);
+                } else if skill.scope.is_global() == existing.scope.is_global() {
+                    warnings.push(format!(
+                        "Slug collision '{}' in {}: keeping '{}', skipping '{}'",
+                        skill.slug, harness.name, existing.name, skill.name
+                    ));
+                }
             } else {
                 desired.insert(skill.slug.clone(), skill);
             }
@@ -109,9 +127,7 @@ pub fn sync_all(state: &mut AppState, paths: &StoragePaths) -> CoreResult<SyncRe
                                 new_managed.insert(slug.clone());
                                 continue;
                             }
-                            if is_managed_target(&current_target, &vault_dir)
-                                || prev_managed.contains(slug)
-                            {
+                            if is_managed_symlink_target(&link_path, &current_target, &vault_dir) {
                                 if let Err(e) = atomic_replace_symlink(&target_vault, &link_path) {
                                     warnings.push(format!(
                                         "Failed to update link {} in {}: {}",
@@ -165,8 +181,8 @@ pub fn sync_all(state: &mut AppState, paths: &StoragePaths) -> CoreResult<SyncRe
     })
 }
 
-/// Discover unmanaged skills already present in detected harness directories.
-pub fn discover_unmanaged_skills(state: &AppState, paths: &StoragePaths) -> Vec<DiscoveredSkill> {
+/// Scan all configured harness directories for unmanaged entries (directories or non-vault symlinks).
+pub fn scan_unmanaged_entries(state: &AppState, paths: &StoragePaths) -> Vec<UnmanagedEntry> {
     let vault_dir = paths.vault_dir();
     let mut found = Vec::new();
 
@@ -180,37 +196,57 @@ pub fn discover_unmanaged_skills(state: &AppState, paths: &StoragePaths) -> Vec<
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            let file_name = entry.file_name().to_string_lossy().to_string();
-            if file_name.starts_with('.') {
+            let slug = entry.file_name().to_string_lossy().to_string();
+            if slug.starts_with('.') {
                 continue;
             }
             let Ok(meta) = fs::symlink_metadata(&path) else {
                 continue;
             };
             let is_symlink = meta.file_type().is_symlink();
+            let mut symlink_target = None;
             if is_symlink {
                 if let Ok(target) = fs::read_link(&path) {
-                    if is_managed_target(&target, &vault_dir) {
+                    if is_managed_symlink_target(&path, &target, &vault_dir) {
                         continue;
                     }
+                    symlink_target = Some(target.to_string_lossy().to_string());
                 }
-            }
-            // Check if it resolves to a directory containing a skill
-            if !path.is_dir() {
+            } else if !path.is_dir() {
                 continue;
             }
-            let parsed = parse_skill_metadata(&path, &file_name);
-            found.push(DiscoveredSkill {
+            found.push(UnmanagedEntry {
                 harness_id: harness.id.clone(),
                 harness_name: harness.name.clone(),
-                slug: file_name,
-                name: parsed.name,
-                description: parsed.description,
-                path: path.to_string_lossy().to_string(),
+                slug,
+                original_path: path,
                 is_symlink,
+                symlink_target,
             });
         }
     }
+
+    found
+}
+
+/// Discover unmanaged skills already present in detected harness directories.
+pub fn discover_unmanaged_skills(state: &AppState, paths: &StoragePaths) -> Vec<DiscoveredSkill> {
+    let mut found: Vec<DiscoveredSkill> = scan_unmanaged_entries(state, paths)
+        .into_iter()
+        .filter(|e| e.original_path.is_dir())
+        .map(|e| {
+            let parsed = parse_skill_metadata(&e.original_path, &e.slug);
+            DiscoveredSkill {
+                harness_id: e.harness_id,
+                harness_name: e.harness_name,
+                slug: e.slug,
+                name: parsed.name,
+                description: parsed.description,
+                path: e.original_path.to_string_lossy().to_string(),
+                is_symlink: e.is_symlink,
+            }
+        })
+        .collect();
 
     found.sort_by(|a, b| {
         a.harness_name
@@ -218,10 +254,6 @@ pub fn discover_unmanaged_skills(state: &AppState, paths: &StoragePaths) -> Vec<
             .then_with(|| a.name.cmp(&b.name))
     });
     found
-}
-
-fn is_managed_target(target: &Path, vault_dir: &Path) -> bool {
-    target.starts_with(vault_dir) || is_path_inside(target, vault_dir)
 }
 
 fn remove_if_managed_symlink(link_path: &Path, vault_dir: &Path) -> bool {
@@ -232,7 +264,7 @@ fn remove_if_managed_symlink(link_path: &Path, vault_dir: &Path) -> bool {
         return false;
     }
     if let Ok(target) = fs::read_link(link_path) {
-        if is_managed_target(&target, vault_dir) {
+        if is_managed_symlink_target(link_path, &target, vault_dir) {
             return fs::remove_file(link_path).is_ok();
         }
     }
@@ -240,12 +272,12 @@ fn remove_if_managed_symlink(link_path: &Path, vault_dir: &Path) -> bool {
 }
 
 #[cfg(unix)]
-fn create_symlink(target: &Path, link_path: &Path) -> std::io::Result<()> {
+pub fn create_symlink(target: &Path, link_path: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(target, link_path)
 }
 
 #[cfg(not(unix))]
-fn create_symlink(target: &Path, link_path: &Path) -> std::io::Result<()> {
+pub fn create_symlink(target: &Path, link_path: &Path) -> std::io::Result<()> {
     std::os::windows::fs::symlink_dir(target, link_path)
 }
 
