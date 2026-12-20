@@ -1,0 +1,123 @@
+name: Release ez skills
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  preflight:
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate updater config and release tag
+        id: check
+        run: |
+          python3 - <<'EOF'
+          import json, os, sys
+          conf = json.load(open("src-tauri/tauri.conf.json"))
+          version = conf["version"]
+          updater = conf.get("plugins", {}).get("updater", {})
+          pubkey = updater.get("pubkey", "").strip()
+          endpoints = updater.get("endpoints", [])
+
+          if not pubkey:
+              sys.exit("ERROR: plugins.updater.pubkey in src-tauri/tauri.conf.json is empty. Run `pnpm tauri signer generate` first.")
+          if any("OWNER/" in e for e in endpoints):
+              sys.exit("ERROR: plugins.updater.endpoints still contains placeholder OWNER/. Update it to your GitHub repo.")
+
+          ref_name = os.environ.get("GITHUB_REF_NAME", "")
+          if ref_name.startswith("v") and ref_name != f"v{version}":
+              sys.exit(f"ERROR: git tag '{ref_name}' does not match tauri.conf.json version 'v{version}'.")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"version={version}\n")
+          EOF
+
+  publish-tauri:
+    needs: preflight
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            args: "--config src-tauri/tauri.release.conf.json --target aarch64-apple-darwin"
+            target_triple: "aarch64-apple-darwin"
+          - platform: macos-latest
+            args: "--config src-tauri/tauri.release.conf.json --target x86_64-apple-darwin"
+            target_triple: "x86_64-apple-darwin"
+          - platform: ubuntu-22.04
+            args: "--config src-tauri/tauri.release.conf.json"
+            target_triple: "x86_64-unknown-linux-gnu"
+
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target_triple }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+
+      - name: Install Linux WebKitGTK / Tauri dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build and upload draft Tauri release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Optional Apple Developer signing & notarization (macOS):
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        with:
+          tagName: v__VERSION__
+          releaseName: "ez skills v__VERSION__"
+          releaseBody: "See the assets below to install ez skills for macOS or Linux. Existing users receive this update automatically via the built-in updater."
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args }}
+
+  publish-release:
+    needs: [preflight, publish-tauri]
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Publish draft release once all targets succeed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: gh release edit "v${VERSION}" --repo "${GITHUB_REPOSITORY}" --draft=false
